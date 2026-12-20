@@ -1,0 +1,9 @@
+*.exe
+*.obj
+*.res
+*.pdb
+*.zip
+*.ilk
+src/BuildInfo.cs
+.vs/
+/ExplorerFolderBytes-*-Win11-x64/

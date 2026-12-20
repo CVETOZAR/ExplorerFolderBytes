@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="88" viewBox="0 0 104 88">
+  <title>Explorer Folder Bytes</title>
+  <defs>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#ffe486"/><stop offset="1" stop-color="#ffb521"/>
+    </linearGradient>
+  </defs>
+  <path fill="#db850b" d="M5 19Q5 9 15 9H39L51 21H89Q99 21 99 31V66Q99 78 87 78H17Q5 78 5 66Z"/>
+  <rect x="12" y="26" width="80" height="38" rx="5" fill="#fff5d5"/>
+  <path fill="url(#gold)" d="M5 34H45L55 29H99V68Q99 79 88 79H16Q5 79 5 68Z"/>
+  <g fill="#283646">
+    <rect x="49" y="59" width="8" height="10" rx="2"/>
+    <rect x="63" y="51" width="8" height="18" rx="2"/>
+    <rect x="77" y="42" width="8" height="27" rx="2"/>
+  </g>
+</svg>
