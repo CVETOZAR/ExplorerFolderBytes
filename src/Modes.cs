@@ -246,7 +246,15 @@ partial class Setup
                     success = ChangeLocal(!advanced, advanced ? "/install-system" : system ? "/remove-system" : null);
                 }
                 catch (Exception e) { failure = e; }
-                finally { dialog.BeginInvoke(new Action(() => { finished = true; dialog.Close(); })); }
+                finally
+                {
+                    try
+                    {
+                        if (!dialog.IsDisposed && dialog.IsHandleCreated)
+                            dialog.BeginInvoke(new Action(() => { finished = true; dialog.Close(); }));
+                    }
+                    catch (InvalidOperationException) when (dialog.IsDisposed || !dialog.IsHandleCreated) { }
+                }
             });
             worker.SetApartmentState(ApartmentState.STA);
             dialog.Shown += delegate { worker.Start(); };
@@ -285,7 +293,7 @@ partial class Setup
             };
             box.Controls.Add(panel);
             Func<string, Label> label = text => new Label {
-                Text = text, AutoSize = true, MaximumSize = new Size(520, 0), Margin = new Padding(4, 5, 4, 7)
+                Text = text, AutoSize = true, MaximumSize = new Size((int)Math.Round(520 * box.DeviceDpi / 96.0), 0), Margin = new Padding(4, 5, 4, 7)
             };
             var header = label("Для каких папок показывать размер?");
             header.Font = heading;
