@@ -9,8 +9,8 @@ using System.Threading;
 using System.Runtime.InteropServices;
 [assembly:AssemblyVersion("1.0.0.0")]
 [assembly:AssemblyFileVersion("1.0.0.0")]
-[assembly:AssemblyCompany("demondmit67 (CVETOZAR)")]
-[assembly:AssemblyCopyright("Copyright (C) 2026 demondmit67 (CVETOZAR)")]
+[assembly:AssemblyCompany("CVETOZAR")]
+[assembly:AssemblyCopyright("Copyright (C) 2026 CVETOZAR")]
 [assembly:AssemblyProduct("Explorer Folder Bytes")]
 #if REMOVE
 [assembly:AssemblyDescription("Удаление программы и автозапуска")]
@@ -77,22 +77,56 @@ partial class Setup
     static string hash = BuildInfo.Sha256;
     static string legacy = "208BD0036FE9954122073B7F8684C5B69A7E4C7BB71BA793D7684AD7840D49FD";
     static string previous = "D69F679564986985318DA9A2577266ED0464D895A9D76A38AD6524E5755F8947";
+    const string published = "337AA16846A14DCFA861C5AC3944257E702338F7ADB58F213A88E5D7543AB59E";
+    static bool KnownClient(string path)
+    {
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
+            new[] { hash, published, priorClient, release111, release110, firstRelease, legacy, previous }
+                .Contains(Digest(path));
+    }
+    static bool ModernClient(string value)
+    {
+        return value == hash || value == published || value == priorClient || value == release111;
+    }
+    static string[] Backups(string path)
+    {
+        string folder = Path.GetDirectoryName(path);
+        if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            return new string[0];
+        return Directory.GetFiles(folder, Path.GetFileName(path) + "*.old").Where(file =>
+        {
+            Guid id;
+            return file.Length == path.Length + 36 && file.EndsWith(".old", StringComparison.OrdinalIgnoreCase) &&
+                   Guid.TryParseExact(file.Substring(path.Length, 32), "N", out id);
+        }).ToArray();
+    }
+    // Only delete known backups after commit or during explicit removal.
+    static void CleanupBackups(string path)
+    {
+        try
+        {
+            foreach (string file in Backups(path))
+            {
+                try { if (KnownClient(file)) File.Delete(file); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+    }
     static void Check()
     {
         if (Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
             throw new Exception("Путь установки содержит ссылку.");
-        if (File.Exists(exe) && ((File.GetAttributes(exe) & FileAttributes.ReparsePoint) != 0 ||
-            !new[] { hash, priorClient, release111, release110, firstRelease, legacy, previous }.Contains(Digest(exe))))
+        if (File.Exists(exe) && !KnownClient(exe))
             throw new IOException("Неизвестный файл в папке установки.");
     }
-    static bool SameUser(string user)
+    static string targetSid;
+    static string TaskSid(string user)
     {
-        if (String.IsNullOrEmpty(user)) return false;
-        if (String.Equals(user, sid, StringComparison.OrdinalIgnoreCase) ||
-            String.Equals(user, account, StringComparison.OrdinalIgnoreCase)) return true;
-        if (String.Equals(Environment.MachineName + @"\" + user, account, StringComparison.OrdinalIgnoreCase)) return true;
-        try { return new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value == sid; }
-        catch (IdentityNotMappedException) { return false; }
+        if (String.IsNullOrEmpty(user)) throw new IOException("Не указан владелец задачи.");
+        if (user.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
+            return new SecurityIdentifier(user).Value;
+        return new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value;
     }
     static dynamic FindTask(int i)
     {
@@ -123,8 +157,9 @@ partial class Setup
         string arguments = action.Arguments;
         bool selected = i == 1 && arguments != null && arguments.StartsWith(args[1] + " ", StringComparison.Ordinal)
                         && ValidDrives(arguments.Substring(args[1].Length + 1));
+        string owner = TaskSid((string)principal.UserId);
         if ((int)trigger.Type != 9 || (int)principal.RunLevel != i || (int)principal.LogonType != 3 ||
-            !SameUser((string)principal.UserId) || !SameUser((string)trigger.UserId) ||
+            owner != (targetSid ?? sid) || owner != TaskSid((string)trigger.UserId) ||
             !String.Equals((string)action.Path, exe, StringComparison.OrdinalIgnoreCase) ||
             (arguments != args[i] && !selected))
             throw new Exception("Параметры или владелец задач отличаются. Операция отменена.");
@@ -181,9 +216,14 @@ partial class Setup
             Thread.Sleep(250);
             Mutex signal = null;
             if (client.State == 4 && index.State == 4 &&
-                Mutex.TryOpenExisting(@"Local\ExplorerFolderBytes.IndexReady", out signal))
+                Mutex.TryOpenExisting(@"Local\ExplorerFolderBytes.IndexReady", System.Security.AccessControl.MutexRights.ReadPermissions, out signal))
             {
-                using (signal) return;
+                using (signal)
+                {
+                    var owner = (SecurityIdentifier)signal.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+                    if (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)) return;
+                    throw new IOException("Не удалось подтвердить владельца сигнала индексатора.");
+                }
             }
         }
         throw new IOException("Не удалось запустить клиент и индексатор. Проверьте права резервного копирования.");
@@ -229,6 +269,18 @@ partial class Setup
                                   Environment.NewLine + String.Join(Environment.NewLine, failures), cause);
         }
     }
+    static string switchId;
+    static void AwaitLocalStart()
+    {
+        using (var ready = EventWaitHandle.OpenExisting(switchId + ".ready"))
+        using (var ok = EventWaitHandle.OpenExisting(switchId + ".ok"))
+        using (var fail = EventWaitHandle.OpenExisting(switchId + ".fail"))
+        {
+            ready.Set();
+            if (WaitHandle.WaitAny(new WaitHandle[] { ok, fail }, 15000) != 0)
+                throw new IOException("Запуск обычного режима не подтверждён.");
+        }
+    }
     static void ChangeSystem(bool install)
     {
         Check();
@@ -244,7 +296,8 @@ partial class Setup
             xml[i] = tasks[i].Xml;
             running[i] = tasks[i].State == 4 || tasks[i].State == 2;
         }
-        if (install && !had && Directory.Exists(dir))
+        if (install && !had && Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir)
+                .Except(Backups(exe).Where(KnownClient), StringComparer.OrdinalIgnoreCase).Any())
             throw new IOException("Папка установки занята.");
         string staged = exe + Guid.NewGuid().ToString("N"), backup = staged + ".old";
         bool moved = false, placed = false;
@@ -281,7 +334,7 @@ partial class Setup
                 }
                 VerifyTasks();
             }
-            if (moved) RetryFile(() => File.Delete(backup));
+            else if (switchId != null) AwaitLocalStart();
         }
         catch (Exception cause)
         {
@@ -301,7 +354,7 @@ partial class Setup
             {
                 if (!dropped[i]) continue;
                 available[i] = recovery.Try("Восстановление XML " + names[i],
-                    () => Own(root.RegisterTask(names[i], xml[i], 2, account, null, 3, null)));
+                    () => Own(root.RegisterTask(names[i], xml[i], 2, targetSid ?? sid, null, 3, null)));
             }
             for (int i = 0; i < 2; ++i)
             {
@@ -319,5 +372,7 @@ partial class Setup
         {
             CleanDirectory(dir);
         }
+        CleanupBackups(exe);
+        CleanDirectory(dir);
     }
 }
