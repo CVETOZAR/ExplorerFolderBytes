@@ -29,9 +29,6 @@ partial class Setup
     static string[] args = { "/login-client", "/login-index" };
     static string account { get { using (var id = WindowsIdentity.GetCurrent()) return id.Name; } }
     static string drives = "";
-    const string priorClient = "765236A23A71DD0091CDF1FD488A3E9DF86593DF402B91A99FCE84EBAA70B48C";
-    const string release111 = "F95886A5E7E30C6E0753FA079E6527F4A38578BE70BA94097A2DE24466D17D73";
-    const string release110 = "C0E0618B5B63875817174C146CE8E568F710E85C94F8CD86CD9E8FDB4FA54F3E";
     static bool ValidDrives(string letters)
     {
         return !String.IsNullOrEmpty(letters) && letters.Length <= 26 &&
@@ -73,28 +70,20 @@ partial class Setup
         return value;
     }
     static dynamic root, service;
-    const string firstRelease = "0B9EE83E965BF3DF20BCF4C70A2F2F5B534EF30EA05257318E7DEA8CF042603D";
     static string hash = BuildInfo.Sha256;
-    static string legacy = "208BD0036FE9954122073B7F8684C5B69A7E4C7BB71BA793D7684AD7840D49FD";
-    static string previous = "D69F679564986985318DA9A2577266ED0464D895A9D76A38AD6524E5755F8947";
-    const string previewClient = "D379825E3F1D804FA344F3D44D69BCFC9A3AFEC5453F3784003B2DEBC321575C";
-    const string passClient = "5DF6CA3ACDDFEAE88D1DC1589C74A5199C3E1371AF35FF216B2F759496CAFCEC";
-    const string fallbackClient = "13083B535C6B025C9138C67961598AFA7D5B82DF2038C2D6F8B72242B6036379";
-    const string channelClient = "05C890ECEF71AD4BBFDABAAD018AC7D40403F082E27F10B9F7CC251D0EC9211C";
-    const string restartClient = "019D2C96759A2241A15FBAE60F82C12B20F92EF2858782AC015E4D0EEBB40B70";
-    const string stableClient = "5245E93E5B9CD4D424B6010EC9A384C45AB9EE2498C8CC0AF16F7F1CE600B4B6";
-    const string scrollClient = "47667165A2E95195DFE8F9CFF550BF92CBFBD940CA8BCF5EF0E1A7F5B34B3B8C";
-    const string auditClient = "AF44C51E7D5F935519861427F517A1F286DC5141B524622316AAB3D4B295372F";
+    // Public v1.0
     const string published = "337AA16846A14DCFA861C5AC3944257E702338F7ADB58F213A88E5D7543AB59E";
+    // Public v1.1
+    const string published11 = "35379C6E5E26D65A190ECF37482597EBA080E225923F718426DCE1626AB8A0DC";
     static bool KnownClient(string path)
     {
         return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-            new[] { hash, previewClient, passClient, fallbackClient, channelClient, restartClient, stableClient, scrollClient, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
+            new[] { hash, published, published11 }
                 .Contains(Digest(path));
     }
     static bool ModernClient(string value)
     {
-        return value == hash || value == previewClient || value == passClient || value == fallbackClient || value == channelClient || value == restartClient || value == stableClient || value == scrollClient || value == auditClient || value == published || value == priorClient || value == release111;
+        return value == hash || value == published || value == published11;
     }
     static string[] Backups(string path)
     {
