@@ -126,7 +126,19 @@ partial class Setup
         if (String.IsNullOrEmpty(user)) throw new IOException("Не указан владелец задачи.");
         if (user.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
             return new SecurityIdentifier(user).Value;
-        return new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value;
+        try
+        {
+            try { return new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value; }
+            catch (IdentityNotMappedException) when (!user.Contains("\\") && !user.Contains("@"))
+            {
+                // Task Scheduler may omit the computer name for a local principal.
+                return new NTAccount(Environment.MachineName, user).Translate(typeof(SecurityIdentifier)).Value;
+            }
+        }
+        catch (IdentityNotMappedException e)
+        {
+            throw new IOException("Не удалось определить владельца задачи. Операция отменена.", e);
+        }
     }
     static dynamic FindTask(int i)
     {
