@@ -46,6 +46,29 @@ struct Result
     bool valid = false, queued = false, remote = false;
     bool localPending = false, fromIndex = false;
     U64 missed = 0, localStamp = 0;
+    bool expired = false;
+
+    void accept(U64 value, U64 now)
+    {
+        queued = false;
+        stamp = now;
+        if (value != ~0ULL)
+        {
+            missed = localStamp = 0;
+            fromIndex = valid = true;
+            expired = false;
+            bytes = value;
+            return;
+        }
+        if (!missed) missed = now;
+        // Preserve the last answer across transient misses, then recheck locally.
+        if (fromIndex && now - missed >= 10000) fromIndex = false;
+        if (valid && !localStamp && now - missed >= 30000)
+        {
+            valid = false;
+            expired = true;
+        }
+    }
 };
 struct Job { U64 id; wstring path; bool fallback = false; };
 unordered_map<U64, Result> cache;
@@ -169,6 +192,7 @@ void worker()
             entry.localPending = false;
             if (!entry.remote || entry.fromIndex) continue;
             entry.localStamp = r.stamp;
+            entry.expired = !r.valid && (entry.valid || entry.expired);
             entry.valid = r.valid;
             entry.bytes = r.bytes;
         }
@@ -260,6 +284,7 @@ struct Node
     unique_ptr<deque<Node>> paused;
     U64 considered = 0;
     size_t resumeAt = 0;
+    bool refreshTree = false;
 };
 // Use parent metadata for sizes, never traverse links.
 bool listNode(Node &node, vector<U64> &buf)
@@ -318,6 +343,14 @@ struct Pass
     alignas(DWORD) BYTE events[65536];
     bool overflow = true, full = false;
     unordered_set<U64> pending, dirty;
+    unordered_set<U64> incomingTrees, refreshTrees;
+    void takeChanges()
+    {
+        dirty.clear();
+        dirty.swap(pending);
+        refreshTrees.clear();
+        refreshTrees.swap(incomingTrees);
+    }
 
     ~Pass()
     {
@@ -359,6 +392,9 @@ struct Pass
             {
                 auto e = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(events + i);
                 wstring path = join(root, wstring(e->FileName, e->FileNameLength / sizeof(wchar_t)));
+                // A moved directory may arrive with no notifications for its descendants.
+                if (e->Action == FILE_ACTION_ADDED || e->Action == FILE_ACTION_RENAMED_NEW_NAME)
+                    incomingTrees.insert(pathId(path, serial));
                 while (path.size() > root.size())
                 {
                     if (!pending.insert(pathId(path, serial)).second) break;
@@ -463,10 +499,12 @@ bool step(Pass &state, vector<U64> &buf, U64 &total)
         {
             auto child = join(node.path, node.children.back());
             node.children.pop_back();
-            if (!state.full)
+            bool refresh = node.refreshTree;
+            if (!state.full && !refresh)
             {
                 auto key = pathId(child, serial);
-                if (!state.dirty.count(key))
+                refresh = state.refreshTrees.count(key) != 0;
+                if (!refresh && !state.dirty.count(key))
                 {
                     lock_guard<mutex> lock(indexLock);
                     auto it = indexData.find(key);
@@ -478,6 +516,7 @@ bool step(Pass &state, vector<U64> &buf, U64 &total)
                 }
             }
             stack.push_back(Node{move(child)});
+            stack.back().refreshTree = refresh;
             continue;
         }
         U64 id = pathId(node.path, serial);
@@ -546,8 +585,7 @@ void driveWorker()
                 p.full = p.overflow || now - p.finished >= (p.watch ? 21600000ULL : 1800000ULL);
                 if (!p.full && p.pending.empty()) continue;
                 p.overflow = false;
-                p.dirty.clear();
-                p.dirty.swap(p.pending);
+                p.takeChanges();
                 if (p.full) ++p.epoch;
                 p.stack.push_back(Node{drive});
             }
@@ -800,19 +838,7 @@ void exchangeSizes()
                 auto it = cache.find(packet.ids[i]);
                 if (it == cache.end() || !it->second.remote) continue;
                 auto &r = it->second;
-                r.queued = false;
-                r.stamp = GetTickCount64();
-                if (packet.sizes[i] == ~0ULL)
-                {
-                    if (!r.missed) r.missed = r.stamp;
-                }
-                else
-                {
-                    r.missed = 0;
-                    r.fromIndex = true;
-                    r.bytes = packet.sizes[i];
-                    r.valid = true;
-                }
+                r.accept(packet.sizes[i], GetTickCount64());
             }
         }
         Sleep(packet.count ? 40 : 200);
@@ -837,7 +863,7 @@ void clientWorker()
 }
 // GetVisibleItem can scroll Explorer's virtualized list. Read the scrollbar
 // without realizing any rows. This estimate only affects scheduling.
-vector<int> visibleRows(HWND view, int count)
+vector<int> visibleRows(HWND view, int count, bool &atTop)
 {
     vector<int> rows;
     if (count <= 0) return rows;
@@ -857,11 +883,18 @@ vector<int> visibleRows(HWND view, int count)
         FAILED(root->FindFirst(TreeScope_Subtree, match.Get(), &list)) || !list ||
         FAILED(list->GetCurrentPatternAs(UIA_ScrollPatternId, IID_PPV_ARGS(&scroll))) || !scroll)
         return rows;
+    BOOL scrollable = FALSE;
+    if (SUCCEEDED(scroll->get_CurrentVerticallyScrollable(&scrollable)) && !scrollable)
+    {
+        atTop = true;
+        return rows;
+    }
     double position = 0, extent = 0;
     if (FAILED(scroll->get_CurrentVerticalScrollPercent(&position)) ||
         FAILED(scroll->get_CurrentVerticalViewSize(&extent)) ||
         !(position >= 0 && position <= 100 && extent > 0 && extent <= 100))
         return rows;
+    atTop = position == 0;
     int page = int(count * (extent / 100));
     int first = int((count - page) * (position / 100));
     for (int i = max(0, first - 2); i < count && i - first < min(100, page) + 3; ++i)
@@ -875,6 +908,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     DWORD serial = 0;
     static HWND lastView = nullptr;
     static int appliedDirection = 0;
+    static bool sortPending = false, incomplete = false;
     if (!GetVolumeInformationW(path.substr(0, 3).c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0))
         return;
     if (serial != lastSerial || active != path || lastView != h)
@@ -885,6 +919,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         start = 0;
         lastView = h;
         appliedDirection = 0;
+        sortPending = false;
     }
     wchar_t letter = path.front();
     if (letter >= L'a' && letter <= L'z') letter -= 32;
@@ -896,10 +931,11 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     int count = 0;
     if (FAILED(f->ItemCount(SVGIO_ALLVIEW, &count)))
         return;
-    if (start >= count)
-        start = 0;
+    if (start >= count) start = 0;
+    if (!start) incomplete = false;
     bool dirty = false;
-    auto visible = visibleRows(h, count);
+    bool atTop = count <= 8;
+    auto visible = visibleRows(h, count, atTop);
     auto rows = visible;
     int end = start + min(160, count - start);
     for (; start < end; ++start)
@@ -960,8 +996,11 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
             }
             r = entry;
         }
-        if (!r.stamp || !r.valid)
+        if (!r.valid && !r.expired)
+        {
+            if (r.queued || r.localPending || !(r.remote ? r.localStamp : r.stamp)) incomplete = true;
             continue;
+        }
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (FAILED(SHGetIDListFromObject(item.Get(), &pidl)) || !pidl)
             continue;
@@ -969,6 +1008,16 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         auto p = ILFindLastID(pidl);
         Property old, val;
         f->GetViewProperty(p, PKEY_Size, &old);
+        if (r.expired)
+        {
+            if (old.vt == VT_UI8)
+            {
+                f->SetViewProperty(p, PKEY_Size, val);
+                f->SetViewProperty(p, PKEY_TotalFileSize, val);
+                dirty = true;
+            }
+            continue;
+        }
         InitPropVariantFromUInt64(r.bytes, &val);
         if (old.vt != val.vt || old.uhVal.QuadPart != r.bytes)
         {
@@ -981,7 +1030,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         if (total.vt != VT_UI8 || total.uhVal.QuadPart != r.bytes)
         {
             if (SUCCEEDED(f->SetViewProperty(p, PKEY_TotalFileSize, val)))
-                dirty = true;
+                sortPending = dirty = true;
         }
     }
     {
@@ -1010,18 +1059,24 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     {
         auto dir = cols[0].direction;
         // Reapplying the sort after each batch makes Explorer scroll to the selection.
-        if (nc == 3 && cols[1].direction == dir) appliedDirection = dir;
-        else if (appliedDirection != dir)
+        bool configured = nc == 3 && cols[1].direction == dir;
+        if (configured) appliedDirection = dir;
+        bool complete = start >= count && !incomplete && atTop;
+        if ((!configured && appliedDirection != dir) || (sortPending && complete))
         {
             SORTCOLUMN order[] = {{PKEY_Size, dir}, {PKEY_TotalFileSize, dir}, {PKEY_ItemNameDisplay, SORT_ASCENDING}};
+            // Explorer ignores an identical sort specification. Only refresh once,
+            // after a complete pass and while the user is at the top of the list.
+            if (configured && FAILED(f->SetSortColumns(order, 2))) return;
             if (SUCCEEDED(f->SetSortColumns(order, 3)))
             {
                 appliedDirection = dir;
+                if (complete) sortPending = false;
                 start = 0;
             }
         }
     }
-    else appliedDirection = 0;
+    else { appliedDirection = 0; sortPending = false; }
     if (dirty)
         RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }

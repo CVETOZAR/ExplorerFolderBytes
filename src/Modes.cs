@@ -220,6 +220,48 @@ partial class Setup
     }
 
 #if !REMOVE
+    static bool InstallWithProgress(bool advanced, bool system)
+    {
+        using (var dialog = new Form {
+            Text = title, ControlBox = false, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(18)
+        })
+        {
+            var panel = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
+            panel.Controls.Add(new Label {
+                Text = "Устанавливаем программу и проверяем запуск…", AutoSize = true
+            });
+            panel.Controls.Add(new ProgressBar {
+                Style = ProgressBarStyle.Marquee, Dock = DockStyle.Fill, Margin = new Padding(3, 12, 3, 3)
+            });
+            dialog.Controls.Add(panel);
+            bool success = false, finished = false;
+            Exception failure = null;
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    Payload();
+                    success = ChangeLocal(!advanced, advanced ? "/install-system" : system ? "/remove-system" : null);
+                }
+                catch (Exception e) { failure = e; }
+                finally { dialog.BeginInvoke(new Action(() => { finished = true; dialog.Close(); })); }
+            });
+            worker.SetApartmentState(ApartmentState.STA);
+            dialog.Shown += delegate { worker.Start(); };
+            dialog.FormClosing += (sender, e) =>
+            {
+                if (!finished && e.CloseReason == CloseReason.UserClosing)
+                    e.Cancel = true;
+            };
+            dialog.ShowDialog();
+            worker.Join();
+            if (failure != null) throw failure;
+            return success;
+        }
+    }
+
     static DialogResult Choose(bool system)
     {
         using (var normal = new Font("Segoe UI", 10))
@@ -462,18 +504,9 @@ partial class Setup
             var mode = Choose(system);
             if (mode == DialogResult.Cancel)
                 return 0;
-            Payload();
-            if (mode == DialogResult.Yes)
-            {
-                if (!ChangeLocal(false, "/install-system")) return 2;
-                message = "Подсчёт защищённых папок включён.";
-            }
-            else
-            {
-                if (!ChangeLocal(true, system ? "/remove-system" : null))
-                    return 2;
-                message = "Размеры доступных папок появятся в Проводнике. Выберите «Вид» → «Таблица».";
-            }
+            if (!InstallWithProgress(mode == DialogResult.Yes, system)) return 2;
+            message = mode == DialogResult.Yes ? "Подсчёт защищённых папок включён."
+                : "Размеры доступных папок появятся в Проводнике. Выберите «Вид» → «Таблица».";
 #endif
             MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
