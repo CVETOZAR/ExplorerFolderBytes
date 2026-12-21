@@ -1,0 +1,16 @@
+name: Windows build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\build.cmd
+        shell: cmd
+      - run: .\tests\run.cmd
+        shell: cmd

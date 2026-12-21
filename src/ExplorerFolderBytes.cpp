@@ -587,7 +587,7 @@ void driveWorker()
             for (int i = 0; i < 26 && !done; i++)
             {
                 wstring root = L"A:\\";
-                root[0] += i;
+                root[0] = static_cast<wchar_t>(L'A' + i);
                 DWORD serial = 0;
                 bool present = (drives & (1u << i)) && localVolume(root) &&
                                GetVolumeInformationW(root.c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0);
@@ -949,6 +949,9 @@ vector<int> visibleRows(HWND view, int count, bool &atTop)
         rows.push_back(i);
     return rows;
 }
+// Explorer still consumes these view properties for folder size and sorting.
+#pragma warning(push)
+#pragma warning(disable : 4996)
 void update(IFolderView2 *f, HWND h, const wstring &path)
 {
     static int start = 0;
@@ -1135,6 +1138,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     if (dirty)
         RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
+#pragma warning(pop)
 
 void views()
 {
@@ -1182,7 +1186,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_DEVICECHANGE)
     {
         change(L"");
-        lock_guard<mutex> l(guard);
+        lock_guard<mutex> lock(guard);
         cache.clear();
         return TRUE;
     }
