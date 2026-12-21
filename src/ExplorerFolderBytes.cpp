@@ -44,8 +44,10 @@ struct Result
 {
     U64 bytes = 0, stamp = 0, touched = 0;
     bool valid = false, queued = false, remote = false;
+    bool localPending = false, fromIndex = false;
+    U64 missed = 0, localStamp = 0;
 };
-struct Job { U64 id; wstring path; };
+struct Job { U64 id; wstring path; bool fallback = false; };
 unordered_map<U64, Result> cache;
 mutex guard;
 deque<Job> jobs;
@@ -158,10 +160,22 @@ void worker()
         r.valid = scan(task.path, r.bytes, gen);
         r.stamp = GetTickCount64();
         lock_guard<mutex> l(guard);
-        if (gen == generation && !cache[task.id].remote)
+        if (gen != generation) continue;
+        auto found = cache.find(task.id);
+        if (found == cache.end()) continue;
+        auto &entry = found->second;
+        if (task.fallback)
+        {
+            entry.localPending = false;
+            if (!entry.remote || entry.fromIndex) continue;
+            entry.localStamp = r.stamp;
+            entry.valid = r.valid;
+            entry.bytes = r.bytes;
+        }
+        else if (!entry.remote)
         {
             r.touched = r.stamp;
-            cache[task.id] = r;
+            entry = r;
         }
     }
 }
@@ -171,7 +185,7 @@ void change(const wstring &path)
         return;
     lock_guard<mutex> l(guard);
     ++generation;
-    for (auto &[id, r] : cache) r.queued = false;
+    for (auto &[id, r] : cache) r.localPending = r.queued = false;
     waiting.clear();
     requested = {};
     jobs.clear();
@@ -777,7 +791,7 @@ void exchangeSizes()
                 ++generation;
                 jobs.clear();
                 waiting.clear();
-                for (auto &[id, r] : cache) r.queued = false;
+                for (auto &[id, r] : cache) r.localPending = r.queued = false;
                 indexed = packet.mask;
             }
             if (gen != generation) continue;
@@ -788,8 +802,14 @@ void exchangeSizes()
                 auto &r = it->second;
                 r.queued = false;
                 r.stamp = GetTickCount64();
-                if (packet.sizes[i] != ~0ULL)
+                if (packet.sizes[i] == ~0ULL)
                 {
+                    if (!r.missed) r.missed = r.stamp;
+                }
+                else
+                {
+                    r.missed = 0;
+                    r.fromIndex = true;
                     r.bytes = packet.sizes[i];
                     r.valid = true;
                 }
@@ -928,6 +948,16 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
                     entry.queued = true;
                 }
             }
+            // A selected volume may have no index entry for a locally accessible subtree.
+            // Keep asking the index while a normal user scan supplies a provisional value.
+            if (remote && entry.missed && !entry.fromIndex && !entry.localPending &&
+                now - entry.missed >= 1500 && jobs.size() < 4096 &&
+                (!entry.localStamp || now - entry.localStamp >= (entry.valid ? 120000 : 300000)))
+            {
+                if (priority) jobs.push_front({id, key, true});
+                else jobs.push_back({id, key, true});
+                entry.localPending = true;
+            }
             r = entry;
         }
         if (!r.stamp || !r.valid)
@@ -961,7 +991,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         {
             vector<pair<U64, U64>> oldest;
             for (auto &[id, r] : cache)
-                if (!r.queued) oldest.emplace_back(r.touched, id);
+                if (!r.queued && !r.localPending) oldest.emplace_back(r.touched, id);
             sort(oldest.begin(), oldest.end());
             for (auto &item : oldest)
             {
