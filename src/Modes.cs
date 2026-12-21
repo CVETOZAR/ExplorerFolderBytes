@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Diagnostics;
+using System.Security.AccessControl;
 using System.Linq;
 using System.Security.Principal;
 using System.Runtime.InteropServices;
@@ -41,19 +42,18 @@ partial class Setup
             if ((Directory.Exists(path) || File.Exists(path)) &&
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Ссылка в пути установки. Операция отменена.");
-        if (File.Exists(localExe))
+        if (File.Exists(localExe) && !KnownClient(localExe))
+            throw new IOException("Обнаружена другая версия в профиле. Используйте её удалятор.");
+        using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
         {
-            string value = Digest(localExe);
-            if (value != hash && value != firstRelease && value != release110 && value != release111 && value != priorClient)
-                throw new IOException("Обнаружена другая версия в профиле. Используйте её удалятор.");
+            object run = key == null ? null : key.GetValue(ValueName);
+            if (run != null && !String.Equals(command, run as string, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Имя автозапуска уже занято другой программой.");
         }
-        using (var key = Registry.CurrentUser.OpenSubKey(
-                   RunKey)) if (key != null && key.GetValue(ValueName) != null &&
-                                !command.Equals(key.GetValue(
-                                    ValueName))) throw new IOException("Имя автозапуска уже занято другой программой.");
     }
-    static void StopLocal()
+    static bool StopLocal()
     {
+        bool stopped = false;
         var processes = Process.GetProcessesByName("ExplorerFolderBytes");
         try
         {
@@ -71,12 +71,14 @@ partial class Setup
                 if (!String.Equals(path, localExe, StringComparison.OrdinalIgnoreCase))
                     continue;
                 string installed = Digest(localExe);
-                string exit = installed == hash || installed == release111 || installed == priorClient ? "/standard-exit" : "/exit";
+                string exit = ModernClient(installed) ? "/standard-exit" : "/exit";
                 using (var stop = Process.Start(new ProcessStartInfo(localExe, exit) {
                     UseShellExecute = false
                 })) if (!stop.WaitForExit(17000) ||
                         !p.WaitForExit(2000)) throw new IOException("Не удалось остановить обычный режим.");
+                stopped = true;
             }
+            return stopped;
         }
         finally
         {
@@ -84,7 +86,24 @@ partial class Setup
         }
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr FindWindow(string className, string title);
+    static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder text, int length);
+    delegate bool WindowVisitor(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(WindowVisitor visitor, IntPtr data);
+    static IntPtr ClientWindow(string name, int processId)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, data) =>
+        {
+            uint owner;
+            if (GetWindowThreadProcessId(window, out owner) == 0 || owner != processId) return true;
+            var text = new System.Text.StringBuilder(128);
+            if (GetClassName(window, text, text.Capacity) == 0 || text.ToString() != name) return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -94,7 +113,7 @@ partial class Setup
     static void StartLocal()
     {
         string installed = Digest(localExe);
-        string windowClass = installed == hash || installed == release111 || installed == priorClient
+        string windowClass = ModernClient(installed)
             ? "ExplorerFolderBytes.Standard" : "FolderSizesLocal_94D8A921";
         using (var app = Process.Start(new ProcessStartInfo(localExe, "/standard") {
             UseShellExecute = false, WorkingDirectory = localDir
@@ -107,7 +126,7 @@ partial class Setup
                     throw new IOException("Обычный режим завершился при запуске. Код " + app.ExitCode);
                 uint pid;
                 IntPtr result;
-                IntPtr window = FindWindow(windowClass, null);
+                IntPtr window = ClientWindow(windowClass, app.Id);
                 // WM_NULL confirms the new process is dispatching messages.
                 if (window != IntPtr.Zero && GetWindowThreadProcessId(window, out pid) != 0 &&
                     pid == app.Id && SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero,
@@ -117,12 +136,38 @@ partial class Setup
             throw new IOException("Клиент не ответил за 4 секунды. PID " + app.Id);
         }
     }
+    static string currentDrives = "";
+    static bool SystemFiles()
+    {
+        try { return File.Exists(exe) || Backups(exe).Length != 0; }
+        catch (UnauthorizedAccessException) { return Directory.Exists(dir); }
+    }
     static bool HasSystemInstall()
     {
-        if (File.Exists(exe)) return true;
-        Connect();
-        return FindTask(0) != null || FindTask(1) != null ||
-               (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any());
+        try
+        {
+            Connect();
+            dynamic index = FindTask(1);
+            if (index != null)
+            {
+                dynamic actions = Own(Own(index.Definition).Actions);
+                if (actions.Count == 1)
+                {
+                    dynamic action = Own(actions[1]);
+                    string arguments = action.Arguments;
+                    if (String.Equals((string)action.Path, exe, StringComparison.OrdinalIgnoreCase) &&
+                        arguments != null && arguments.StartsWith(args[1] + " ", StringComparison.Ordinal) &&
+                        ValidDrives(arguments.Substring(args[1].Length + 1)))
+                        currentDrives = arguments.Substring(args[1].Length + 1);
+                }
+                return true;
+            }
+            return SystemFiles() || FindTask(0) != null;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException || e.HResult == unchecked((int)0x80070005))
+        {
+            return SystemFiles();
+        }
     }
     static void Connect()
     {
@@ -130,14 +175,38 @@ partial class Setup
         service.Connect();
         root = Own(service.GetFolder("\\"));
     }
-    static bool AdminAction(string op)
+    // The elevated helper keeps its transaction open while the user process starts.
+    static bool SwitchToLocal()
+    {
+        string id = @"Local\EFB.Switch." + Guid.NewGuid().ToString("N");
+        var acl = new EventWaitHandleSecurity();
+        foreach (var principal in new[] { new SecurityIdentifier(sid),
+                                         new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+            acl.AddAccessRule(new EventWaitHandleAccessRule(principal, EventWaitHandleRights.FullControl,
+                                                            AccessControlType.Allow));
+        bool created;
+        using (var ready = new EventWaitHandle(false, EventResetMode.AutoReset, id + ".ready", out created, acl))
+        using (var ok = new EventWaitHandle(false, EventResetMode.AutoReset, id + ".ok", out created, acl))
+        using (var fail = new EventWaitHandle(false, EventResetMode.AutoReset, id + ".fail", out created, acl))
+        {
+            return AdminAction("/remove-system", id, ready, ok, fail);
+        }
+    }
+    static bool AdminAction(string op, string id = null, EventWaitHandle ready = null,
+                            EventWaitHandle ok = null, EventWaitHandle fail = null)
     {
         var info =
-            new ProcessStartInfo(Application.ExecutablePath, op + " " + sid + (op == "/install-system" ? " " + drives : "")) { UseShellExecute = true, Verb = "runas" };
+            new ProcessStartInfo(Application.ExecutablePath, op + " " + sid + (op == "/install-system" ? " " + drives : id == null ? "" : " " + id)) { UseShellExecute = true, Verb = "runas" };
         try
         {
             using (var p = Process.Start(info))
             {
+                if (ready != null)
+                {
+                    while (!ready.WaitOne(100)) if (p.HasExited) return false;
+                    try { StartLocal(); ok.Set(); }
+                    catch { fail.Set(); p.WaitForExit(); throw; }
+                }
                 p.WaitForExit();
                 return p.ExitCode == 0;
             }
@@ -151,6 +220,48 @@ partial class Setup
     }
 
 #if !REMOVE
+    static bool InstallWithProgress(bool advanced, bool system)
+    {
+        using (var dialog = new Form {
+            Text = title, ControlBox = false, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(18)
+        })
+        {
+            var panel = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
+            panel.Controls.Add(new Label {
+                Text = "Устанавливаем программу и проверяем запуск…", AutoSize = true
+            });
+            panel.Controls.Add(new ProgressBar {
+                Style = ProgressBarStyle.Marquee, Dock = DockStyle.Fill, Margin = new Padding(3, 12, 3, 3)
+            });
+            dialog.Controls.Add(panel);
+            bool success = false, finished = false;
+            Exception failure = null;
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    Payload();
+                    success = ChangeLocal(!advanced, advanced ? "/install-system" : system ? "/remove-system" : null);
+                }
+                catch (Exception e) { failure = e; }
+                finally { dialog.BeginInvoke(new Action(() => { finished = true; dialog.Close(); })); }
+            });
+            worker.SetApartmentState(ApartmentState.STA);
+            dialog.Shown += delegate { worker.Start(); };
+            dialog.FormClosing += (sender, e) =>
+            {
+                if (!finished && e.CloseReason == CloseReason.UserClosing)
+                    e.Cancel = true;
+            };
+            dialog.ShowDialog();
+            worker.Join();
+            if (failure != null) throw failure;
+            return success;
+        }
+    }
+
     static DialogResult Choose(bool system)
     {
         using (var normal = new Font("Segoe UI", 10))
@@ -166,54 +277,64 @@ partial class Setup
             box.MinimizeBox = false;
             box.AutoScaleMode = AutoScaleMode.Dpi;
             box.AutoScaleDimensions = new SizeF(96, 96);
-            box.ClientSize = new Size(560, 490);
+            box.AutoSize = true;
+            box.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             box.BackColor = Color.White;
-            var header = new Label {
-                Text = "Для каких папок показывать размер?",
-                Font = heading,
-                Location = new Point(22, 16), Size = new Size(524, 36)
+            var panel = new TableLayoutPanel {
+                ColumnCount = 1, AutoSize = true, Padding = new Padding(16), Dock = DockStyle.Fill
             };
-            var intro = new Label {
-                Text = "В Проводнике выберите «Вид» → «Таблица», чтобы увидеть размеры папок. Программа будет запускаться при входе в Windows.",
-                Location = new Point(24, 55), Size = new Size(514, 48)
+            box.Controls.Add(panel);
+            Func<string, Label> label = text => new Label {
+                Text = text, AutoSize = true, MaximumSize = new Size(520, 0), Margin = new Padding(4, 5, 4, 7)
             };
+            var header = label("Для каких папок показывать размер?");
+            header.Font = heading;
+            panel.Controls.Add(header);
+            var connected = DriveInfo.GetDrives()
+                .Where(d => (d.DriveType == DriveType.Fixed || d.DriveType == DriveType.Removable) && d.IsReady)
+                .Select(d => d.Name[0]).OrderBy(c => c).ToArray();
+            bool missing = currentDrives.Except(connected).Any();
+            panel.Controls.Add(label(system
+                ? currentDrives.Length == 0 ? "Системная установка. Не удалось прочитать выбор дисков. Выберите их заново."
+                    : missing ? "Расширенный режим. При сохранении отключённые диски будут исключены."
+                    : "Сейчас включён расширенный режим."
+                : File.Exists(localExe) ? "Сейчас включён обычный режим."
+                    : "Для просмотра размеров выберите «Вид» → «Таблица» в Проводнике."));
             var standard = new RadioButton {
                 Text = "Только доступные мне папки (рекомендуется)", Font = bold,
-                Checked = true, Location = new Point(26, 108), Size = new Size(516, 26)
+                Checked = !system, AutoSize = true
             };
-            var one = new Label {
-                Text = "Откройте «Загрузки», «Документы» или флешку, чтобы увидеть размеры папок в этом окне. Если к папке нет доступа, её размер может не появиться.",
-                Location = new Point(46, 137), Size = new Size(490, 65)
-            };
+            panel.Controls.Add(standard);
+            panel.Controls.Add(label("Клиент проверяет папки в активном окне с вашими правами."));
             var advanced = new RadioButton {
                 Text = "Также показывать размер защищённых папок", Font = bold,
-                Location = new Point(26, 206), Size = new Size(516, 26)
+                Checked = system, AutoSize = true
             };
-            var two = new Label {
-                Text = "Выберите буквы дисков для фоновой проверки с правами администратора. Выбор действует и для других носителей, которым Windows назначит эти буквы.",
-                Location = new Point(46, 235), Size = new Size(490, 70)
-            };
-            var disks = new CheckedListBox {
-                Location = new Point(46, 306), Size = new Size(490, 72), MultiColumn = true,
-                ColumnWidth = 75, CheckOnClick = true
-            };
-            foreach (var disk in DriveInfo.GetDrives())
-                if (disk.DriveType == DriveType.Fixed || disk.DriveType == DriveType.Removable)
-                    disks.Items.Add(disk.Name);
-            var note = new Label {
-                ForeColor = Color.FromArgb(22, 69, 121), BackColor = Color.FromArgb(237, 245, 255),
-                Location = new Point(24, 384), Size = new Size(512, 46),
-                TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(9, 0, 9, 0)
-            };
-            var ok = new Button { Text = "Установить", Location = new Point(278, 441), Size = new Size(140, 36),
-                                  DialogResult = DialogResult.OK };
-            var cancel = new Button { Text = "Отмена", Location = new Point(426, 441), Size = new Size(110, 36),
-                                      DialogResult = DialogResult.Cancel };
+            panel.Controls.Add(advanced);
+            panel.Controls.Add(label("Отметьте буквы для фоновой проверки. Выбор действует и для других носителей с этими буквами."));
+            var disks = new TableLayoutPanel { ColumnCount = 9, AutoSize = true };
+            foreach (char c in connected)
+                disks.Controls.Add(new CheckBox {
+                    Text = c + ":", AutoSize = true, Checked = currentDrives.Contains(c)
+                });
+            if (connected.Length == 0)
+                disks.Controls.Add(label("Нет доступных локальных и съёмных дисков."));
+            panel.Controls.Add(disks);
+            var note = label("");
+            note.ForeColor = Color.FromArgb(22, 69, 121);
+            note.BackColor = Color.FromArgb(237, 245, 255);
+            note.Padding = new Padding(8);
+            panel.Controls.Add(note);
+            var buttons = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right };
+            var ok = new Button { Text = "Установить", AutoSize = true, DialogResult = DialogResult.OK };
+            var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
+            buttons.Controls.AddRange(new Control[] { ok, cancel });
+            panel.Controls.Add(buttons);
             Action refresh = delegate
             {
                 disks.Enabled = advanced.Checked;
                 note.Text =
-                    advanced.Checked ? "Windows попросит разрешение. При каждом входе фоновая проверка будет работать с правами администратора."
+                    advanced.Checked ? "Для установки нужен профиль администратора. Подтвердите запрос Windows под этой же учётной записью. При входе проверка получит повышенные права."
                     : system ? "Windows один раз попросит разрешение администратора, чтобы отключить проверку защищённых папок."
                              : "Для установки и работы права администратора не нужны.";
             };
@@ -224,13 +345,12 @@ partial class Setup
             ok.Click += delegate
             {
                 if (!advanced.Checked) return;
-                drives = new string(disks.CheckedItems.Cast<string>().Select(d => d[0]).ToArray());
-                if (ValidDrives(drives)) return;
+                drives = new string(disks.Controls.OfType<CheckBox>().Where(d => d.Checked).Select(d => d.Text[0]).ToArray());
+                if (ValidDrives(drives) && drives.All(c => new DriveInfo(c.ToString()).IsReady)) return;
                 box.DialogResult = DialogResult.None;
-                MessageBox.Show(box, "Отметьте хотя бы один диск.", title);
+                MessageBox.Show(box, "Отметьте хотя бы один подключённый диск.", title);
             };
             refresh();
-            box.Controls.AddRange(new Control[] { header, intro, standard, one, advanced, two, disks, note, ok, cancel });
             box.AcceptButton = ok;
             box.CancelButton = cancel;
             if (box.ShowDialog() != DialogResult.OK)
@@ -247,7 +367,9 @@ partial class Setup
         string staged = localExe + Guid.NewGuid().ToString("N"), backup = staged + ".old";
         using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
         {
-            bool registered = key.GetValue(ValueName) != null;
+            object original = key.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            bool registered = original != null;
+            var kind = registered ? key.GetValueKind(ValueName) : RegistryValueKind.String;
             bool committed = false, stopped = false;
             Exception failure = null;
             try
@@ -261,8 +383,7 @@ partial class Setup
 #endif
                 if (had)
                 {
-                    StopLocal();
-                    stopped = true;
+                    stopped = StopLocal();
                     RetryFile(() => File.Move(localExe, backup));
                     moved = true;
                 }
@@ -271,20 +392,16 @@ partial class Setup
                     File.Move(staged, localExe);
                     placed = true;
                     key.SetValue(ValueName, command);
-                    StartLocal();
+                    if (systemAction == null) StartLocal();
+                    else if (!SwitchToLocal()) return false;
                 }
-                else if (registered) key.DeleteValue(ValueName);
-                if (systemAction != null && !AdminAction(systemAction)) return false;
-                if (moved && systemAction == null) RetryFile(() => File.Delete(backup));
-                committed = true;
-                if (moved && systemAction != null)
+                else
                 {
-                    try { RetryFile(() => File.Delete(backup)); }
-                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-                    {
-                        MessageBox.Show("Режим изменён. Не удалось удалить резервную копию " + backup, title);
-                    }
+                    if (registered) key.DeleteValue(ValueName);
+                    if (systemAction != null && !AdminAction(systemAction)) return false;
                 }
+                committed = true;
+                CleanupBackups(localExe);
                 return true;
             }
             catch (Exception error)
@@ -299,12 +416,12 @@ partial class Setup
                 {
                     if (placed)
                     {
-                        recovery.Try("Остановка клиента", StopLocal);
+                        recovery.Try("Остановка клиента", () => StopLocal());
                         recovery.Try("Удаление " + localExe, () => RetryFile(() => File.Delete(localExe)));
                     }
                     bool restored = !moved || recovery.Try("Возврат " + backup + " в " + localExe,
                         () => RetryFile(() => File.Move(backup, localExe)));
-                    if (registered) recovery.Try("Возврат автозапуска", () => key.SetValue(ValueName, command));
+                    if (registered) recovery.Try("Возврат автозапуска", () => key.SetValue(ValueName, original, kind));
                     else if (placed) recovery.Try("Отмена автозапуска", () => key.DeleteValue(ValueName, false));
                     if (stopped && restored) recovery.Try("Повторный запуск клиента", StartLocal);
                 }
@@ -318,9 +435,22 @@ partial class Setup
     static int Main(string[] argv)
     {
         Application.EnableVisualStyles();
+        try { return RunExclusive(argv); }
+        catch (UnauthorizedAccessException)
+        {
+            MessageBox.Show("Нет доступа к блокировке установки.", title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+    static int RunExclusive(string[] argv)
+    {
         bool first;
+        var acl = new MutexSecurity();
+        var principal = argv.Length == 0 ? new SecurityIdentifier(sid) :
+                        new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        acl.AddAccessRule(new MutexAccessRule(principal, MutexRights.FullControl, AccessControlType.Allow));
         using (var operation = new Mutex(false, @"Local\ExplorerFolderBytes.Setup." +
-                                          (argv.Length == 0 ? "UI" : "Admin"), out first))
+                                          (argv.Length == 0 ? "UI." + sid : "Admin"), out first, acl))
         {
             if (!first) return 2;
             return Execute(argv);
@@ -332,11 +462,20 @@ partial class Setup
         {
             if (argv.Length != 0)
             {
-                if (argv.Length < 2 || !elevated || argv[1] != sid)
+                if (argv.Length < 2 || !elevated || (argv[0] != "/remove-system" && argv[1] != sid))
                     throw new Exception("Подтвердите запрос под той же учётной записью администратора.");
                 Connect();
-                if (argv.Length == 2 && argv[0] == "/remove-system")
+                if ((argv.Length == 2 || argv.Length == 3) && argv[0] == "/remove-system")
                 {
+                    targetSid = new SecurityIdentifier(argv[1]).Value;
+                    if (argv.Length == 3)
+                    {
+                        const string prefix = @"Local\EFB.Switch.";
+                        Guid token;
+                        if (!argv[2].StartsWith(prefix, StringComparison.Ordinal) ||
+                            !Guid.TryParseExact(argv[2].Substring(prefix.Length), "N", out token)) return 1;
+                        switchId = argv[2];
+                    }
                     ChangeSystem(false);
                     return 0;
                 }
@@ -365,18 +504,9 @@ partial class Setup
             var mode = Choose(system);
             if (mode == DialogResult.Cancel)
                 return 0;
-            Payload();
-            if (mode == DialogResult.Yes)
-            {
-                if (!ChangeLocal(false, "/install-system")) return 2;
-                message = "Подсчёт защищённых папок включён.";
-            }
-            else
-            {
-                if (!ChangeLocal(true, system ? "/remove-system" : null))
-                    return 2;
-                message = "Размеры доступных папок появятся в Проводнике. Выберите «Вид» → «Таблица».";
-            }
+            if (!InstallWithProgress(mode == DialogResult.Yes, system)) return 2;
+            message = mode == DialogResult.Yes ? "Подсчёт защищённых папок включён."
+                : "Размеры доступных папок появятся в Проводнике. Выберите «Вид» → «Таблица».";
 #endif
             MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;

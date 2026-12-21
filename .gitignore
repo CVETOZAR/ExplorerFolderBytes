@@ -7,3 +7,4 @@
 src/BuildInfo.cs
 .vs/
 /ExplorerFolderBytes-*-Win11-x64/
+/artifacts/
