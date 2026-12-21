@@ -1084,24 +1084,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int)
         return WaitForSingleObject(peer.process.get(), 15000) == WAIT_OBJECT_0 ? 0 : 1;
     }
     auto sid = userSid(GetCurrentProcess());
-    if (sid.empty()) return 2;
+    if (sid.empty()) return 10;
     Access acl(L"D:P(A;;GA;;;" + sid + L")(A;;GA;;;SY)");
-    if (!acl.lpSecurityDescriptor) return 2;
-    HANDLE singleton = CreateMutexW(&acl, FALSE, name);
-    DWORD error = GetLastError();
-    Handle instance(singleton, CloseHandle);
-    if (!singleton || error == ERROR_ALREADY_EXISTS) return 2;
+    if (!acl.lpSecurityDescriptor) return 11;
+    // The previous window can disappear before its worker threads release the singleton.
+    Handle instance(nullptr, CloseHandle);
+    U64 deadline = GetTickCount64() + 3000;
+    for (;;)
+    {
+        HANDLE singleton = CreateMutexW(&acl, FALSE, name);
+        DWORD error = GetLastError();
+        if (!singleton) return 12;
+        instance.reset(singleton);
+        if (error != ERROR_ALREADY_EXISTS) break;
+        instance.reset();
+        if (GetTickCount64() >= deadline) return 13;
+        Sleep(100);
+    }
     WNDCLASS c{};
     c.lpfnWndProc = proc;
     c.hInstance = inst;
     c.lpszClassName = name;
-    RegisterClass(&c);
+    if (!RegisterClass(&c)) return 14;
     HWND h = CreateWindow(name, L"", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     if (!h)
-        return 2;
+        return 15;
     SetErrorMode(SEM_FAILCRITICALERRORS);
     if (!SetTimer(h, 1, 450, nullptr))
-        return 2;
+        return 16;
     thread ipc;
     if (loginClient)
     {

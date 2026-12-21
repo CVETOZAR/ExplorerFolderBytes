@@ -256,6 +256,23 @@ partial class Setup
             foreach (var process in processes) process.Dispose();
         }
     }
+    static void WaitForShutdown()
+    {
+        // Task state and window lifetime do not guarantee that the old instance has exited.
+        foreach (string name in new[] { @"Local\FolderSizesLocal_94D8A921", @"Local\ExplorerFolderBytes.IndexReady" })
+        {
+            for (int attempt = 0; ; ++attempt)
+            {
+                Mutex previousInstance;
+                if (!Mutex.TryOpenExisting(name, System.Security.AccessControl.MutexRights.ReadPermissions,
+                                           out previousInstance)) break;
+                previousInstance.Dispose();
+                if (attempt >= 150)
+                    throw new IOException("Предыдущий процесс не освободил блокировку " + name);
+                Thread.Sleep(100);
+            }
+        }
+    }
     static void VerifyTasks()
     {
         dynamic client = TaskAt(0), index = TaskAt(1);
@@ -274,6 +291,8 @@ partial class Setup
                 }
             }
         }
+        if (client.State != 4 && client.LastTaskResult == 13)
+            throw new IOException("Запуск заблокирован другим экземпляром клиента.");
         if (client.State != 4)
             throw new IOException("Клиент не запустился. Код задачи " + client.LastTaskResult);
         if (index.State != 4)
@@ -370,6 +389,7 @@ partial class Setup
             if (had)
             {
                 if (StopDetachedClient() && tasks[0] != null) running[0] = true;
+                WaitForShutdown();
                 RetryFile(() => File.Move(exe, backup));
                 moved = true;
             }
@@ -396,6 +416,8 @@ partial class Setup
                 recovery.Try("Остановка " + names[i], () => StopTask(TaskAt(i)));
                 recovery.Try("Удаление новой задачи " + names[i], () => root.DeleteTask(names[i], 0));
             }
+            if (created[0] || created[1])
+                recovery.Try("Ожидание остановки новых процессов", WaitForShutdown);
             if (placed)
                 recovery.Try("Удаление " + exe, () => RetryFile(() => File.Delete(exe)));
             bool restored = !moved || recovery.Try("Возврат " + backup + " в " + exe,
