@@ -1,10 +1,47 @@
+# Build outputs
 *.exe
 *.obj
 *.res
 *.pdb
-*.zip
 *.ilk
+*.idb
+*.tlog
+*.exp
+*.lib
+*.zip
 src/BuildInfo.cs
-.vs/
 /ExplorerFolderBytes-*-Win11-x64/
 /artifacts/
+/build/
+/out/
+/dist/
+bin/
+obj/
+x64/
+Debug/
+Release/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Backups, logs and dumps
+*.old
+*.log
+*.tmp
+*.dmp
+
+# IDE and OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local agent symlinks
+CLAUDE.md
+GEMINI.md
