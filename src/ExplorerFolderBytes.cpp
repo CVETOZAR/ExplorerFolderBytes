@@ -301,21 +301,17 @@ bool listNode(Node &node, vector<U64> &buf)
     {
         return false;
     }
-    while (GetFileInformationByHandleEx(h, FileIdBothDirectoryInfo, buf.data(), 65536))
+    while (GetFileInformationByHandleEx(h, FileIdExtdDirectoryInfo, buf.data(), 65536))
     {
         if (done)
         {
             return false;
         }
-        auto e = reinterpret_cast<FILE_ID_BOTH_DIR_INFO *>(buf.data());
+        auto e = reinterpret_cast<FILE_ID_EXTD_DIR_INFO *>(buf.data());
         for (;;)
         {
             wstring n(e->FileName, e->FileNameLength / sizeof(wchar_t));
-            FILE_ATTRIBUTE_TAG_INFO child{};
-            if ((e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                !directoryInfo(L"\\\\?\\" + join(node.path, n), child) && !vanished(GetLastError()))
-                return false;
-            if (n != L"." && n != L".." && includeEntry(e->FileAttributes, child.ReparseTag))
+            if (n != L"." && n != L".." && includeEntry(e->FileAttributes, e->ReparsePointTag))
             {
                 if (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                     node.children.push_back(move(n));
@@ -324,7 +320,7 @@ bool listNode(Node &node, vector<U64> &buf)
             }
             if (!e->NextEntryOffset)
                 break;
-            e = reinterpret_cast<FILE_ID_BOTH_DIR_INFO *>(reinterpret_cast<BYTE *>(e) + e->NextEntryOffset);
+            e = reinterpret_cast<FILE_ID_EXTD_DIR_INFO *>(reinterpret_cast<BYTE *>(e) + e->NextEntryOffset);
         }
     }
     DWORD err = GetLastError();
