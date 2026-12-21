@@ -77,18 +77,19 @@ partial class Setup
     static string hash = BuildInfo.Sha256;
     static string legacy = "208BD0036FE9954122073B7F8684C5B69A7E4C7BB71BA793D7684AD7840D49FD";
     static string previous = "D69F679564986985318DA9A2577266ED0464D895A9D76A38AD6524E5755F8947";
+    const string stableClient = "5245E93E5B9CD4D424B6010EC9A384C45AB9EE2498C8CC0AF16F7F1CE600B4B6";
     const string scrollClient = "47667165A2E95195DFE8F9CFF550BF92CBFBD940CA8BCF5EF0E1A7F5B34B3B8C";
     const string auditClient = "AF44C51E7D5F935519861427F517A1F286DC5141B524622316AAB3D4B295372F";
     const string published = "337AA16846A14DCFA861C5AC3944257E702338F7ADB58F213A88E5D7543AB59E";
     static bool KnownClient(string path)
     {
         return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-            new[] { hash, scrollClient, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
+            new[] { hash, stableClient, scrollClient, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
                 .Contains(Digest(path));
     }
     static bool ModernClient(string value)
     {
-        return value == hash || value == scrollClient || value == auditClient || value == published || value == priorClient || value == release111;
+        return value == hash || value == stableClient || value == scrollClient || value == auditClient || value == published || value == priorClient || value == release111;
     }
     static string[] Backups(string path)
     {
@@ -222,6 +223,39 @@ partial class Setup
         }
         throw new IOException("Не удалось остановить задачу.");
     }
+    // A manually restarted client owns the singleton even when its task is idle.
+    static bool StopDetachedClient()
+    {
+        var processes = System.Diagnostics.Process.GetProcessesByName("ExplorerFolderBytes");
+        try
+        {
+            foreach (var process in processes)
+            {
+                IntPtr window = ClientWindow("FolderSizesLocal_94D8A921", process.Id);
+                if (window == IntPtr.Zero || process.HasExited) continue;
+                try
+                {
+                    if (!String.Equals(process.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    uint pid;
+                    if (GetWindowThreadProcessId(window, out pid) == 0 || pid != process.Id) continue;
+                    IntPtr result;
+                    const uint WM_CLOSE = 0x0010;
+                    SendMessageTimeout(window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero, 2, 1000, out result);
+                    if (!process.WaitForExit(15000))
+                        throw new IOException("Старый клиент не завершился. Закройте его и повторите установку.");
+                    return true;
+                }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach (var process in processes) process.Dispose();
+        }
+    }
     static void VerifyTasks()
     {
         dynamic client = TaskAt(0), index = TaskAt(1);
@@ -240,7 +274,11 @@ partial class Setup
                 }
             }
         }
-        throw new IOException("Не удалось запустить клиент и индексатор. Проверьте права резервного копирования.");
+        if (client.State != 4)
+            throw new IOException("Клиент не запустился. Код задачи " + client.LastTaskResult);
+        if (index.State != 4)
+            throw new IOException("Индексатор не запустился. Код задачи " + index.LastTaskResult);
+        throw new IOException("Клиент и индексатор запущены, но соединение не подтверждено за 15 секунд.");
     }
     static void CleanDirectory(string folder)
     {
@@ -304,8 +342,6 @@ partial class Setup
         dynamic[] tasks = { TaskAt(0), TaskAt(1) };
         for (int i = 0; i < 2; i++)
         {
-            if (install && (tasks[i] != null) != had)
-                throw new IOException("Неполная установка. Сначала запустите Uninstall.exe.");
             if (tasks[i] == null) continue;
             xml[i] = tasks[i].Xml;
             running[i] = tasks[i].State == 4 || tasks[i].State == 2;
@@ -333,6 +369,7 @@ partial class Setup
             }
             if (had)
             {
+                if (StopDetachedClient() && tasks[0] != null) running[0] = true;
                 RetryFile(() => File.Move(exe, backup));
                 moved = true;
             }
@@ -363,7 +400,7 @@ partial class Setup
                 recovery.Try("Удаление " + exe, () => RetryFile(() => File.Delete(exe)));
             bool restored = !moved || recovery.Try("Возврат " + backup + " в " + exe,
                                                    () => RetryFile(() => File.Move(backup, exe)));
-            bool[] available = { true, true };
+            bool[] available = { tasks[0] != null, tasks[1] != null };
             for (int i = 0; i < 2; ++i)
             {
                 if (!dropped[i]) continue;
@@ -372,7 +409,7 @@ partial class Setup
             }
             for (int i = 0; i < 2; ++i)
             {
-                if (!restored || !running[i] || !available[i]) continue;
+                if (!had || !restored || !running[i] || !available[i]) continue;
                 recovery.Try("Повторный запуск " + names[i], () =>
                 {
                     if (TaskAt(i).State != 4) RunTask(i);
