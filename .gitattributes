@@ -1,0 +1,23 @@
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.rc text eol=crlf
+
+*.cpp text eol=lf
+*.h text eol=lf
+*.cs text eol=lf
+*.manifest text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+.editorconfig text eol=lf
+
+*.exe binary
+*.zip binary
+*.obj binary
+*.res binary
+*.pdb binary
+*.ilk binary
