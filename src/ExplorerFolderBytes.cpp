@@ -31,6 +31,14 @@ struct Property : PROPVARIANT
     ~Property() { PropVariantClear(this); }
 };
 DWORD selectedDrives = 0;
+// Hints can only reorder children the indexer has already enumerated.
+struct Focus
+{
+    DWORD drive = 0;
+    U64 folder = 0;
+    U64 ancestors[64]{}, visible[64]{};
+};
+Focus requested, focus;
 struct Result
 {
     U64 bytes = 0, stamp = 0, touched = 0;
@@ -164,6 +172,7 @@ void change(const wstring &path)
     ++generation;
     for (auto &[id, r] : cache) r.queued = false;
     waiting.clear();
+    requested = {};
     jobs.clear();
     active = path;
 }
@@ -214,12 +223,28 @@ bool localVolume(const wstring &path)
     UINT t = GetDriveTypeW(path.substr(0, 3).c_str());
     return t == DRIVE_FIXED || t == DRIVE_REMOVABLE;
 }
+Focus folderFocus(wstring path, DWORD serial, DWORD drive)
+{
+    Focus hint{};
+    hint.drive = drive;
+    hint.folder = pathId(path, serial);
+    for (auto &id : hint.ancestors)
+    {
+        if (path.size() <= 3) break;
+        id = pathId(path, serial);
+        path.resize(path.find_last_of(L'\\'));
+    }
+    return hint;
+}
 struct Node
 {
     wstring path;
     U64 sum = 0;
     bool valid = true, started = false;
     vector<wstring> children;
+    unique_ptr<deque<Node>> paused;
+    U64 considered = 0;
+    size_t resumeAt = 0;
 };
 // Use parent metadata for sizes, never traverse links.
 bool listNode(Node &node, vector<U64> &buf)
@@ -268,6 +293,7 @@ bool listNode(Node &node, vector<U64> &buf)
 // Passes live in map nodes. An outstanding read pins the OVERLAPPED and buffer until completion.
 struct Pass
 {
+    Focus hint;
     DWORD serial = 0;
     U64 nextPoll = 0;
     U64 finished = 0, epoch = 0;
@@ -340,10 +366,68 @@ struct Pass
             overflow = true;
     }
 };
+bool prioritize(Node &node, const Pass &state)
+{
+    if (!state.hint.folder || node.considered == state.hint.folder || !node.started || node.paused)
+        return false;
+    node.considered = state.hint.folder;
+    auto &ids = state.hint.ancestors;
+    // Only search parents on the route from the volume root to the open folder.
+    U64 self = pathId(node.path, state.serial);
+    if (self == state.hint.folder)
+    {
+        unordered_set<U64> visible;
+        for (auto id : state.hint.visible)
+            if (id) visible.insert(id);
+        if (visible.empty()) return false;
+        auto first = partition(node.children.begin(), node.children.end(), [&](const wstring &child) {
+            return !visible.count(pathId(join(node.path, child), state.serial));
+        });
+        node.resumeAt = size_t(first - node.children.begin());
+        return first != node.children.end();
+    }
+    U64 next = 0;
+    for (size_t i = 0; i < _countof(ids) && ids[i]; ++i)
+    {
+        if ((i + 1 < _countof(ids) && ids[i+1] == self) ||
+            (node.path.size() == 3 && (i + 1 == _countof(ids) || !ids[i+1])))
+        {
+            next = ids[i];
+            break;
+        }
+    }
+    if (!next) return false;
+    for (auto it = node.children.begin(); it != node.children.end(); ++it)
+    {
+        if (pathId(join(node.path, *it), state.serial) != next) continue;
+        node.resumeAt = node.children.size() - 1;
+        iter_swap(it, node.children.end() - 1);
+        return true;
+    }
+    return false;
+}
+void prioritizePath(Pass &state)
+{
+    auto &stack = state.stack;
+    for (size_t i = 0; i + 1 < stack.size(); ++i)
+    {
+        if (!prioritize(stack[i], state)) continue;
+        // Preserve the interrupted walk, including sums and unvisited siblings.
+        auto saved = make_unique<deque<Node>>();
+        while (stack.size() > i + 1)
+        {
+            saved->push_front(move(stack.back()));
+            stack.pop_back();
+        }
+        stack[i].paused = move(saved);
+        break;
+    }
+}
 bool step(Pass &state, vector<U64> &buf, U64 &total)
 {
     auto &stack = state.stack;
     DWORD serial = state.serial;
+    prioritizePath(state);
     U64 until = GetTickCount64() + 45;
     while (!stack.empty() && !done && GetTickCount64() < until)
     {
@@ -352,6 +436,13 @@ bool step(Pass &state, vector<U64> &buf, U64 &total)
         {
             node.started = true;
             node.valid = listNode(node, buf);
+        }
+        prioritize(node, state);
+        if (node.paused && node.children.size() == node.resumeAt)
+        {
+            auto saved = move(node.paused);
+            for (auto &item : *saved) stack.push_back(move(item));
+            continue;
         }
         if (!node.children.empty())
         {
@@ -447,6 +538,10 @@ void driveWorker()
             }
             busy = true;
             U64 ignored = 0;
+            {
+                lock_guard<mutex> l(indexLock);
+                p.hint = focus.drive == (1u << (drive[0] - L'A')) ? focus : Focus{};
+            }
             step(p, buf, ignored);
             if (p.stack.empty() && p.full)
             {
@@ -529,6 +624,7 @@ BOOL CALLBACK matchWindow(HWND window, LPARAM data)
 }
 struct Packet
 {
+    Focus hint;
     DWORD mask, count;
     U64 ids[128], sizes[128];
 };
@@ -609,6 +705,7 @@ int assist()
                     packet.mask = selectedDrives;
                     {
                         lock_guard<mutex> lock(indexLock);
+                        focus = packet.hint;
                         for (DWORD i = 0; i < packet.count; ++i)
                         {
                             auto it = indexData.find(packet.ids[i]);
@@ -651,6 +748,7 @@ void exchangeSizes()
         {
             lock_guard<mutex> l(guard);
             gen = generation;
+            packet.hint = requested;
             while (packet.count < _countof(packet.ids) && !waiting.empty())
             {
                 packet.ids[packet.count++] = waiting.front();
@@ -708,30 +806,32 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     static int start = 0;
     static DWORD lastSerial = 0;
     DWORD serial = 0;
-    static bool pendingSort = false;
-    static U64 lastSort = 0;
+    static HWND lastView = nullptr;
+    static int appliedDirection = 0;
     if (!GetVolumeInformationW(path.substr(0, 3).c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0))
         return;
-    if (serial != lastSerial || active != path)
+    if (serial != lastSerial || active != path || lastView != h)
     {
         if (serial != lastSerial) change(L"");
         lastSerial = serial;
         change(path);
         start = 0;
-        pendingSort = false;
-        lastSort = GetTickCount64();
+        lastView = h;
+        appliedDirection = 0;
     }
     wchar_t letter = path.front();
     if (letter >= L'a' && letter <= L'z') letter -= 32;
     if (letter < L'A' || letter > L'Z') return;
     DWORD driveBit = 1u << (letter - L'A');
+    Focus hint{};
+    if (indexed & driveBit) hint = folderFocus(path, serial, driveBit);
+    size_t shown = 0;
     int count = 0;
     if (FAILED(f->ItemCount(SVGIO_ALLVIEW, &count)))
         return;
     if (start >= count)
         start = 0;
     bool dirty = false;
-    bool sortChanged = false;
     vector<int> rows;
     int prev = -1, next = -1;
     if (count > 0)
@@ -762,6 +862,8 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         if (key.empty() || join(path, key.substr(key.find_last_of(L'\\') + 1)) != key)
             continue;
         U64 id = pathId(key, serial);
+        bool priority = binary_search(visible.begin(), visible.end(), row);
+        if (priority && shown < _countof(hint.visible)) hint.visible[shown++] = id;
         Result r;
         {
             lock_guard<mutex> l(guard);
@@ -774,10 +876,9 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
             }
             U64 now = GetTickCount64();
             entry.touched = now;
-            U64 delay = remote ? (entry.valid ? 10000 : 4000) : (entry.valid ? 120000 : 300000);
+            U64 delay = remote ? (entry.valid ? 10000 : 800) : (entry.valid ? 120000 : 300000);
             if (!entry.queued && (!entry.stamp || now - entry.stamp >= delay))
             {
-                bool priority = binary_search(visible.begin(), visible.end(), row);
                 if (remote && waiting.size() < 4096)
                 {
                     if (priority) waiting.push_front(id);
@@ -814,11 +915,12 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         if (total.vt != VT_UI8 || total.uhVal.QuadPart != r.bytes)
         {
             if (SUCCEEDED(f->SetViewProperty(p, PKEY_TotalFileSize, val)))
-                sortChanged = true;
+                dirty = true;
         }
     }
     {
         lock_guard<mutex> l(guard);
+        requested = hint;
         if (cache.size() > 16384)
         {
             vector<pair<U64, U64>> oldest;
@@ -832,7 +934,6 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
             }
         }
     }
-    pendingSort |= sortChanged;
     // Keep Size as the primary header so Explorer handles both click directions.
     int nc = 0;
     SORTCOLUMN cols[3]{};
@@ -842,17 +943,19 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         (nc < 3 || IsEqualPropertyKey(cols[2].propkey, PKEY_ItemNameDisplay)))
     {
         auto dir = cols[0].direction;
-        if (nc < 3 || cols[1].direction != dir || (pendingSort && GetTickCount64() - lastSort >= 3000))
+        // Reapplying the sort after each batch makes Explorer scroll to the selection.
+        if (nc == 3 && cols[1].direction == dir) appliedDirection = dir;
+        else if (appliedDirection != dir)
         {
             SORTCOLUMN order[] = {{PKEY_Size, dir}, {PKEY_TotalFileSize, dir}, {PKEY_ItemNameDisplay, SORT_ASCENDING}};
             if (SUCCEEDED(f->SetSortColumns(order, 3)))
             {
-                pendingSort = false;
-                lastSort = GetTickCount64();
+                appliedDirection = dir;
                 start = 0;
             }
         }
     }
+    else appliedDirection = 0;
     if (dirty)
         RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }

@@ -77,16 +77,17 @@ partial class Setup
     static string hash = BuildInfo.Sha256;
     static string legacy = "208BD0036FE9954122073B7F8684C5B69A7E4C7BB71BA793D7684AD7840D49FD";
     static string previous = "D69F679564986985318DA9A2577266ED0464D895A9D76A38AD6524E5755F8947";
+    const string auditClient = "AF44C51E7D5F935519861427F517A1F286DC5141B524622316AAB3D4B295372F";
     const string published = "337AA16846A14DCFA861C5AC3944257E702338F7ADB58F213A88E5D7543AB59E";
     static bool KnownClient(string path)
     {
         return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-            new[] { hash, published, priorClient, release111, release110, firstRelease, legacy, previous }
+            new[] { hash, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
                 .Contains(Digest(path));
     }
     static bool ModernClient(string value)
     {
-        return value == hash || value == published || value == priorClient || value == release111;
+        return value == hash || value == auditClient || value == published || value == priorClient || value == release111;
     }
     static string[] Backups(string path)
     {
