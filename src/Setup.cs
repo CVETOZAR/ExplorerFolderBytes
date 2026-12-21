@@ -77,6 +77,7 @@ partial class Setup
     static string hash = BuildInfo.Sha256;
     static string legacy = "208BD0036FE9954122073B7F8684C5B69A7E4C7BB71BA793D7684AD7840D49FD";
     static string previous = "D69F679564986985318DA9A2577266ED0464D895A9D76A38AD6524E5755F8947";
+    const string restartClient = "019D2C96759A2241A15FBAE60F82C12B20F92EF2858782AC015E4D0EEBB40B70";
     const string stableClient = "5245E93E5B9CD4D424B6010EC9A384C45AB9EE2498C8CC0AF16F7F1CE600B4B6";
     const string scrollClient = "47667165A2E95195DFE8F9CFF550BF92CBFBD940CA8BCF5EF0E1A7F5B34B3B8C";
     const string auditClient = "AF44C51E7D5F935519861427F517A1F286DC5141B524622316AAB3D4B295372F";
@@ -84,12 +85,12 @@ partial class Setup
     static bool KnownClient(string path)
     {
         return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-            new[] { hash, stableClient, scrollClient, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
+            new[] { hash, restartClient, stableClient, scrollClient, auditClient, published, priorClient, release111, release110, firstRelease, legacy, previous }
                 .Contains(Digest(path));
     }
     static bool ModernClient(string value)
     {
-        return value == hash || value == stableClient || value == scrollClient || value == auditClient || value == published || value == priorClient || value == release111;
+        return value == hash || value == restartClient || value == stableClient || value == scrollClient || value == auditClient || value == published || value == priorClient || value == release111;
     }
     static string[] Backups(string path)
     {
@@ -379,7 +380,8 @@ partial class Setup
                 Stage(staged);
             }
 #endif
-            for (int i = 1; i >= 0; --i)
+            // Disconnect the client before stopping the pipe server.
+            for (int i = 0; i < 2; ++i)
             {
                 if (tasks[i] == null) continue;
                 StopTask(tasks[i]);
@@ -410,7 +412,7 @@ partial class Setup
         catch (Exception cause)
         {
             var recovery = new Recovery();
-            for (int i = 1; i >= 0; --i)
+            for (int i = 0; i < 2; ++i)
             {
                 if (!created[i]) continue;
                 recovery.Try("Остановка " + names[i], () => StopTask(TaskAt(i)));

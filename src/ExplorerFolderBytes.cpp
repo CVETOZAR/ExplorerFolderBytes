@@ -660,11 +660,22 @@ int assist()
     // Grant data read/write and mode changes, never FILE_CREATE_PIPE_INSTANCE.
     Access acl(adminAcl + wstring(L"(A;;0x120183;;;") + sid + L")S:(ML;;NW;;;ME)");
     Access marker(adminAcl);
-    if (!acl.lpSecurityDescriptor || !marker.lpSecurityDescriptor) return 4;
-    HANDLE h = CreateNamedPipeW(pipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
-                                1, sizeof(Packet), sizeof(Packet), 0, &acl);
-    if (h == INVALID_HANDLE_VALUE) return 4;
+    if (!acl.lpSecurityDescriptor || !marker.lpSecurityDescriptor) return 20;
+    // Windows keeps a pipe instance alive until both endpoints have closed.
+    // Retry creation, never join an existing server or relax the ACL.
+    HANDLE h;
+    U64 deadline = GetTickCount64() + 5000;
+    for (;;)
+    {
+        h = CreateNamedPipeW(pipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
+                             1, sizeof(Packet), sizeof(Packet), 0, &acl);
+        if (h != INVALID_HANDLE_VALUE) break;
+        DWORD error = GetLastError();
+        if (error != ERROR_ACCESS_DENIED && error != ERROR_PIPE_BUSY) return 21;
+        if (GetTickCount64() >= deadline) return 22;
+        Sleep(100);
+    }
     Handle pipe(h, CloseHandle);
     thread workerThread;
     int status = 0;
@@ -694,11 +705,13 @@ int assist()
                 {
                     if (!ready)
                     {
-                        ready.reset(CreateMutexW(&marker, FALSE, L"Local\\ExplorerFolderBytes.IndexReady"));
-                        if (!ready || GetLastError() == ERROR_ALREADY_EXISTS)
+                        HANDLE signal = CreateMutexW(&marker, FALSE, L"Local\\ExplorerFolderBytes.IndexReady");
+                        DWORD result = GetLastError();
+                        ready.reset(signal);
+                        if (!ready || result == ERROR_ALREADY_EXISTS)
                         {
                             done = true;
-                            status = 4;
+                            status = ready ? 24 : 23;
                             break;
                         }
                         if (!workerThread.joinable()) workerThread = thread(driveWorker);
