@@ -242,6 +242,7 @@ struct IndexItem
 {
     U64 bytes, epoch;
     wchar_t drive;
+    wstring path;
 };
 unordered_map<U64, IndexItem> indexData;
 mutex indexLock;
@@ -279,7 +280,7 @@ struct Node
 {
     wstring path;
     U64 sum = 0;
-    bool valid = true, started = false;
+    bool valid = true, started = false, missing = false;
     vector<wstring> children;
     unique_ptr<deque<Node>> paused;
     U64 considered = 0;
@@ -293,7 +294,10 @@ bool listNode(Node &node, vector<U64> &buf)
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (h == INVALID_HANDLE_VALUE)
-        return vanished(GetLastError());
+    {
+        node.missing = vanished(GetLastError());
+        return false;
+    }
     Handle directory(h, CloseHandle);
     FILE_ATTRIBUTE_TAG_INFO info{};
     if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &info, sizeof(info)) ||
@@ -324,7 +328,13 @@ bool listNode(Node &node, vector<U64> &buf)
         }
     }
     DWORD err = GetLastError();
-    return err == ERROR_NO_MORE_FILES || vanished(err);
+    node.missing = vanished(err);
+    if (node.missing)
+    {
+        node.children.clear();
+        node.sum = 0;
+    }
+    return err == ERROR_NO_MORE_FILES;
 }
 // Passes live in map nodes. An outstanding read pins the OVERLAPPED and buffer until completion.
 struct Pass
@@ -339,6 +349,7 @@ struct Pass
     alignas(DWORD) BYTE events[65536];
     bool overflow = true, full = false;
     unordered_set<U64> pending, dirty;
+    vector<wstring> removed;
     unordered_set<U64> incomingTrees, refreshTrees;
     void takeChanges()
     {
@@ -388,6 +399,8 @@ struct Pass
             {
                 auto e = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(events + i);
                 wstring path = join(root, wstring(e->FileName, e->FileNameLength / sizeof(wchar_t)));
+                if (e->Action == FILE_ACTION_REMOVED || e->Action == FILE_ACTION_RENAMED_OLD_NAME)
+                    removed.push_back(path);
                 // A moved directory may arrive with no notifications for its descendants.
                 if (e->Action == FILE_ACTION_ADDED || e->Action == FILE_ACTION_RENAMED_NEW_NAME)
                     incomingTrees.insert(pathId(path, serial));
@@ -519,11 +532,11 @@ bool step(Pass &state, vector<U64> &buf, U64 &total)
         {
             lock_guard<mutex> lock(indexLock);
             if (node.valid)
-                indexData[id] = {node.sum, state.epoch, node.path.front()};
+                indexData[id] = {node.sum, state.epoch, node.path.front(), node.path};
             else
                 indexData.erase(id);
         }
-        bool valid = node.valid;
+        bool valid = node.valid || node.missing;
         U64 size = node.sum;
         stack.pop_back();
         if (stack.empty())
@@ -537,6 +550,28 @@ bool step(Pass &state, vector<U64> &buf, U64 &total)
     return false;
 }
 // Yield regularly so a newly attached volume need not wait for a full disk pass.
+void eraseRemoved(Pass &pass)
+{
+    if (pass.removed.empty()) return;
+    lock_guard<mutex> lock(indexLock);
+    for (auto it = indexData.begin(); it != indexData.end();)
+    {
+        const auto &path = it->second.path;
+        bool removed = any_of(pass.removed.begin(), pass.removed.end(), [&](const wstring &root) {
+            return path.size() >= root.size() && (path.size() == root.size() || path[root.size()] == L'\\') &&
+                CompareStringOrdinal(path.data(), int(root.size()), root.data(), int(root.size()), TRUE) == CSTR_EQUAL;
+        });
+        if (removed) it = indexData.erase(it);
+        else ++it;
+    }
+    pass.removed.clear();
+}
+U64 awakeMilliseconds()
+{
+    ULONGLONG time = 0;
+    QueryUnbiasedInterruptTime(&time);
+    return time / 10000;
+}
 void driveWorker()
 {
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
@@ -574,13 +609,14 @@ void driveWorker()
         {
             if (done) break;
             p.poll(drive);
-            U64 now = GetTickCount64();
+            U64 now = awakeMilliseconds();
             if (p.stack.empty())
             {
                 // Expire only completed passes. Unsupported notifications use a periodic full scan.
                 p.full = p.overflow || now - p.finished >= (p.watch ? 21600000ULL : 1800000ULL);
                 if (!p.full && p.pending.empty()) continue;
                 p.overflow = false;
+                eraseRemoved(p);
                 p.takeChanges();
                 if (p.full) ++p.epoch;
                 p.stack.push_back(Node{drive});
@@ -594,7 +630,7 @@ void driveWorker()
             step(p, buf, ignored);
             if (p.stack.empty() && p.full)
             {
-                p.finished = GetTickCount64();
+                p.finished = awakeMilliseconds();
                 lock_guard<mutex> l(indexLock);
                 for (auto it = indexData.begin(); it != indexData.end();)
                     if (it->second.drive == drive.front() && it->second.epoch != p.epoch)
@@ -822,10 +858,13 @@ void exchangeSizes()
             lock_guard<mutex> l(guard);
             if (indexed != packet.mask)
             {
-                ++generation;
-                jobs.clear();
-                waiting.clear();
-                for (auto &[id, r] : cache) r.localPending = r.queued = false;
+                if (indexed != ~0u)
+                {
+                    ++generation;
+                    jobs.clear();
+                    waiting.clear();
+                    for (auto &[id, r] : cache) r.localPending = r.queued = false;
+                }
                 indexed = packet.mask;
             }
             if (gen != generation) continue;
