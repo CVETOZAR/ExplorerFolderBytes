@@ -1,7 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-call src\build.cmd || exit /b 1
 call src\package.cmd || exit /b 1
 
 cd /d "%~dp0"
@@ -12,8 +11,8 @@ powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; function Dige
 exit /b 0
 
 :: Explorer Folder Bytes 1.0 для Windows 11 x64
-:: Разработчик — demondmit67 (CVETOZAR)
-:: https://github.com/demondmit67/ExplorerFolderBytes
+:: Разработчик — CVETOZAR
+:: https://github.com/CVETOZAR/ExplorerFolderBytes
 ::
 :: Установка и обновление
 ::
@@ -38,4 +37,4 @@ exit /b 0
 ::
 :: Сборка без цифровой подписи. Перед запуском сверьте SHA-256 архива
 :: со значением на странице выпуска. При несовпадении не запускайте файлы.
-:: https://github.com/demondmit67/ExplorerFolderBytes/releases/tag/v1.0
+:: https://github.com/CVETOZAR/ExplorerFolderBytes/releases/tag/v1.0

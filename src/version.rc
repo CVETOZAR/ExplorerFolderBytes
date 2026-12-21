@@ -9,8 +9,8 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "CompanyName", "demondmit67 (CVETOZAR)"
-   VALUE "LegalCopyright", "Copyright (C) 2026 demondmit67 (CVETOZAR)"
+   VALUE "CompanyName", "CVETOZAR"
+   VALUE "LegalCopyright", "Copyright (C) 2026 CVETOZAR"
    VALUE "InternalName", "ExplorerFolderBytes"
    VALUE "FileDescription", "Explorer Folder Bytes"
    VALUE "ProductName", "Explorer Folder Bytes"
