@@ -252,7 +252,7 @@ partial class Setup
                     return true;
                 }
                 catch (InvalidOperationException) when (process.HasExited) { }
-                catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
+                catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 5 || process.HasExited) { }
             }
             return false;
         }

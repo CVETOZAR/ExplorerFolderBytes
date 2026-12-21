@@ -1186,7 +1186,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int)
     }
     auto sid = userSid(GetCurrentProcess());
     if (sid.empty()) return 10;
-    Access acl(L"D:P(A;;GA;;;" + sid + L")(A;;GA;;;SY)");
+    Access acl(L"D:P(A;;GA;;;" + sid + L")(A;;GA;;;SY)" + (loginClient ? L"(A;;RC;;;BA)" : L""));
     if (!acl.lpSecurityDescriptor) return 11;
     // The previous window can disappear before its worker threads release the singleton.
     Handle instance(nullptr, CloseHandle);
