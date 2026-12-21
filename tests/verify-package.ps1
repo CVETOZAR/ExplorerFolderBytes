@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 $zip = Get-Item -LiteralPath 'ExplorerFolderBytes-1.1-Win11-x64.zip'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 try {
-    Expand-Archive -LiteralPath $zip.FullName -DestinationPath $work
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $work)
     $expected = 'ExplorerFolderBytes.exe', 'Install.exe', 'Uninstall.exe', 'README.txt'
     if (Compare-Object ($expected + 'SHA256SUMS.txt') @(Get-ChildItem -LiteralPath $work -Name)) {
         throw 'Unexpected ZIP contents'

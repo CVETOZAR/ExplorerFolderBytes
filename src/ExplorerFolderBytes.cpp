@@ -400,7 +400,16 @@ struct Pass
                 auto e = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(events + i);
                 wstring path = join(root, wstring(e->FileName, e->FileNameLength / sizeof(wchar_t)));
                 if (e->Action == FILE_ACTION_REMOVED || e->Action == FILE_ACTION_RENAMED_OLD_NAME)
+                {
+                    constexpr size_t maxRemoved = 512;
+                    if (removed.size() == maxRemoved)
+                    {
+                        removed.clear();
+                        overflow = true;
+                        break;
+                    }
                     removed.push_back(path);
+                }
                 // A moved directory may arrive with no notifications for its descendants.
                 if (e->Action == FILE_ACTION_ADDED || e->Action == FILE_ACTION_RENAMED_NEW_NAME)
                     incomingTrees.insert(pathId(path, serial));
@@ -616,7 +625,8 @@ void driveWorker()
                 p.full = p.overflow || now - p.finished >= (p.watch ? 21600000ULL : 1800000ULL);
                 if (!p.full && p.pending.empty()) continue;
                 p.overflow = false;
-                eraseRemoved(p);
+                if (p.full) p.removed.clear();
+                else eraseRemoved(p);
                 p.takeChanges();
                 if (p.full) ++p.epoch;
                 p.stack.push_back(Node{drive});

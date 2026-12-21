@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Windows.Forms;
 using System.Threading;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 [assembly:AssemblyVersion("1.1.0.0")]
 [assembly:AssemblyFileVersion("1.1.0.0")]
@@ -217,6 +219,27 @@ partial class Setup
         }
         throw new IOException("Не удалось остановить задачу.");
     }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, uint processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW",
+        ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags,
+        StringBuilder path, ref int length);
+
+    static bool IsInstalledProcess(int pid)
+    {
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        using (var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid))
+        {
+            if (handle.IsInvalid) return false;
+            var image = new StringBuilder(32768);
+            int length = image.Capacity;
+            return QueryFullProcessImageName(handle, 0, image, ref length) &&
+                String.Equals(image.ToString(), exe, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     // A manually restarted client owns the singleton even when its task is idle.
     static bool StopDetachedClient()
     {
@@ -229,7 +252,7 @@ partial class Setup
                 if (window == IntPtr.Zero || process.HasExited) continue;
                 try
                 {
-                    if (!String.Equals(process.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                    if (!IsInstalledProcess(process.Id))
                         continue;
                     uint pid;
                     if (GetWindowThreadProcessId(window, out pid) == 0 || pid != process.Id) continue;
