@@ -949,6 +949,13 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         auto key = filename(item.Get());
         if (key.empty() || join(path, key.substr(key.find_last_of(L'\\') + 1)) != key)
             continue;
+        DWORD attributes = GetFileAttributesW((L"\\\\?\\" + key).c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | skip)))
+        {
+            FILE_ATTRIBUTE_TAG_INFO info{};
+            if (directoryInfo(L"\\\\?\\" + key, info) && !includeEntry(info.FileAttributes, info.ReparseTag))
+                continue;
+        }
         U64 id = pathId(key, serial);
         bool priority = binary_search(visible.begin(), visible.end(), row);
         if (priority && shown < _countof(hint.visible)) hint.visible[shown++] = id;
@@ -964,7 +971,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
             }
             U64 now = GetTickCount64();
             entry.touched = now;
-            U64 delay = remote ? (entry.valid ? 10000 : 800) : (entry.valid ? 120000 : 300000);
+            U64 delay = remote ? (entry.valid || entry.localStamp ? 10000 : 800) : (entry.valid ? 120000 : 300000);
             if (!entry.queued && (!entry.stamp || now - entry.stamp >= delay))
             {
                 if (remote && waiting.size() < 4096)
@@ -994,7 +1001,7 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
         }
         if (!r.valid && !r.expired)
         {
-            if (r.queued || r.localPending || !(r.remote ? r.localStamp : r.stamp)) incomplete = true;
+            if (!(r.remote ? r.localStamp : r.stamp)) incomplete = true;
             continue;
         }
         PIDLIST_ABSOLUTE pidl = nullptr;
