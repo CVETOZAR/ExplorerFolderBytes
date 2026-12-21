@@ -4,13 +4,13 @@ cd /d "%~dp0"
 call src\package.cmd || exit /b 1
 
 cd /d "%~dp0"
-set "release=ExplorerFolderBytes-1.1-Win11-x64"
+set "release=ExplorerFolderBytes-1.2-Win11-x64"
 if not exist "%release%" mkdir "%release%" || exit /b 1
 for %%F in (Install.exe Uninstall.exe src\ExplorerFolderBytes.exe) do copy /y "%%F" "%release%\" >nul || exit /b 1
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; function Digest($path) { $sha=[Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path))).Replace('-','') } finally { $sha.Dispose() } }; $out=$env:release; $zip=Join-Path $pwd ($out+'.zip'); Get-Content build.cmd -Encoding UTF8 | Where-Object { $_.StartsWith('::') } | ForEach-Object { $_.Substring(2).TrimStart() } | Set-Content ($out+'\README.txt') -Encoding UTF8; Set-Location $out; $files=@('ExplorerFolderBytes.exe','Install.exe','Uninstall.exe','README.txt'); $files | ForEach-Object { (Digest $_)+'  '+$_ } | Set-Content SHA256SUMS.txt -Encoding ASCII; Compress-Archive -LiteralPath ($files+'SHA256SUMS.txt') -DestinationPath $zip -Force" || exit /b 1
 exit /b 0
 
-:: Explorer Folder Bytes 1.1 для Windows 11 x64
+:: Explorer Folder Bytes 1.2 для Windows 11 x64
 :: Разработчик — CVETOZAR
 :: https://github.com/CVETOZAR/ExplorerFolderBytes
 ::
@@ -37,4 +37,4 @@ exit /b 0
 ::
 :: Сборка без цифровой подписи. Перед запуском сверьте SHA-256 архива
 :: со значением на странице выпуска. При несовпадении не запускайте файлы.
-:: https://github.com/CVETOZAR/ExplorerFolderBytes/releases/tag/v1.1
+:: https://github.com/CVETOZAR/ExplorerFolderBytes/releases/tag/v1.2

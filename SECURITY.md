@@ -1,5 +1,18 @@
 # Безопасность и конфиденциальность
 
+## Explorer Folder Bytes 1.2
+
+[Отчёт VirusTotal для ZIP версии 1.2](https://www.virustotal.com/gui/file/7c8fd365b833433c3d19226d9a5643da801e14c99f7a8097be85a2415b67d0fd) от 21 декабря 2026 года показал **0 срабатываний из 67**. Результат относится к архиву целиком. Сборка без цифровой подписи.
+
+| Файл | SHA-256 |
+|---|---|
+| `ExplorerFolderBytes-1.2-Win11-x64.zip` | `7c8fd365b833433c3d19226d9a5643da801e14c99f7a8097be85a2415b67d0fd` |
+| `ExplorerFolderBytes.exe` | `2261da81880509c77124c149d925b22423acd7a4195ac1550c3eda0b8537d5c4` |
+| `Install.exe` | `0ef3e39f67666c718b80a4dea1f3a08cd8f1ffe5fd6a7246ee53bbcf02b2f444` |
+| `README.txt` | `e37fe3e8e58e0d424643746f36955ab3cb0c11864d2d6c9789c7731c2c773260` |
+| `SHA256SUMS.txt` | `d0921162d1a0e45fdd64b8e1ec9d8f9004b4adb9297f3d882997e2b37713352d` |
+| `Uninstall.exe` | `71bbff6672602590713819161dabffe37fac000dc4c60265ec151af2627085d2` |
+
 ## Explorer Folder Bytes 1.1
 
 [Отчёт VirusTotal для ZIP версии 1.1](https://www.virustotal.com/gui/file/dbbef0cff03c12ff4ce3ed7c54d1c1181d4c96c81181a5b6275d5410a2e292db) от 21 декабря 2026 года показал **0 срабатываний из 66**. Результат относится к архиву целиком. Отдельные EXE не проверялись по этому отчёту. Сборка без цифровой подписи.

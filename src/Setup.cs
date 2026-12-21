@@ -9,8 +9,8 @@ using System.Threading;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
-[assembly:AssemblyVersion("1.1.0.0")]
-[assembly:AssemblyFileVersion("1.1.0.0")]
+[assembly:AssemblyVersion("1.2.0.0")]
+[assembly:AssemblyFileVersion("1.2.0.0")]
 [assembly:AssemblyCompany("CVETOZAR")]
 [assembly:AssemblyCopyright("Copyright (C) 2026 CVETOZAR")]
 [assembly:AssemblyProduct("Explorer Folder Bytes")]
@@ -23,7 +23,7 @@ using System.Runtime.InteropServices;
 #endif
 partial class Setup
 {
-    const string title = "Explorer Folder Bytes 1.1";
+    const string title = "Explorer Folder Bytes 1.2";
     static string dir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ExplorerFolderBytes");
     static string exe = Path.Combine(dir, "ExplorerFolderBytes.exe");

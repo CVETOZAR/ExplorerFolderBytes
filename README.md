@@ -1,9 +1,9 @@
 <p align="center"><img src="docs/icon.svg" width="84" alt=""></p>
-<h1 align="center">Explorer Folder Bytes 1.1</h1>
+<h1 align="center">Explorer Folder Bytes 1.2</h1>
 <p align="center"><strong>Размеры папок и сортировка по размеру в Проводнике Windows 11</strong></p>
 <p align="center">
-  <a href="https://github.com/CVETOZAR/ExplorerFolderBytes/releases/download/v1.1/ExplorerFolderBytes-1.1-Win11-x64.zip"><img src="docs/download.svg" width="310" alt="Скачать Explorer Folder Bytes 1.1 для Windows 11 x64"></a><br>
-  <a href="https://github.com/CVETOZAR/ExplorerFolderBytes/releases/tag/v1.1">Выпуск 1.1</a> ·
+  <a href="https://github.com/CVETOZAR/ExplorerFolderBytes/releases/download/v1.2/ExplorerFolderBytes-1.2-Win11-x64.zip"><img src="docs/download.svg" width="310" alt="Скачать Explorer Folder Bytes 1.2 для Windows 11 x64"></a><br>
+  <a href="https://github.com/CVETOZAR/ExplorerFolderBytes/releases/tag/v1.2">Выпуск 1.2</a> ·
   <a href="#установка">Установка</a> ·
   <a href="#режимы">Режимы</a> ·
   <a href="SECURITY.md">Безопасность и SHA-256</a> ·
@@ -18,7 +18,7 @@
 
 ## Установка
 
-1. [Скачайте ZIP для Windows 11 x64](https://github.com/CVETOZAR/ExplorerFolderBytes/releases/download/v1.1/ExplorerFolderBytes-1.1-Win11-x64.zip) и сверьте [контрольную сумму](SECURITY.md). Выберите **«Извлечь все»**. Оставьте в одной папке все пять файлов — `Install.exe`, `Uninstall.exe`, `ExplorerFolderBytes.exe`, `README.txt` и `SHA256SUMS.txt`.
+1. [Скачайте ZIP для Windows 11 x64](https://github.com/CVETOZAR/ExplorerFolderBytes/releases/download/v1.2/ExplorerFolderBytes-1.2-Win11-x64.zip) и сверьте [контрольную сумму](SECURITY.md). Выберите **«Извлечь все»**. Оставьте в одной папке все пять файлов — `Install.exe`, `Uninstall.exe`, `ExplorerFolderBytes.exe`, `README.txt` и `SHA256SUMS.txt`.
 2. Дважды щёлкните **Install.exe**. Запускать установщик от имени администратора вручную не нужно.
 3. Оставьте обычный режим или выберите расширенный и отметьте хотя бы одну букву диска. Нажмите **«Установить»**.
 4. В Проводнике выберите **«Вид» → «Таблица»**. Если столбец «Размер» скрыт, щёлкните правой кнопкой мыши по заголовкам столбцов и включите его.
@@ -40,7 +40,7 @@
 
 ## Обновление, смена режима и удаление
 
-Версию 1.1 можно установить поверх 1.0. Распакуйте новый архив в отдельную папку, запустите **Install.exe** и проверьте выбранные диски. Дождитесь сообщения о завершении установки.
+Версию 1.2 можно установить поверх 1.0 или 1.1. Распакуйте новый архив в отдельную папку, запустите **Install.exe** и проверьте выбранные диски. Дождитесь сообщения о завершении установки.
 
 Чтобы изменить режим или список дисков, снова откройте **Install.exe**. Для удаления запустите **Uninstall.exe** и подтвердите действие. При переходе с системной установки или её удалении Windows запросит повышение прав. Нажмите **F5**, чтобы обновить окно Проводника.
 
@@ -56,21 +56,21 @@
 
 ## Безопасность
 
-[Отчёт VirusTotal для ZIP версии 1.1](https://www.virustotal.com/gui/file/dbbef0cff03c12ff4ce3ed7c54d1c1181d4c96c81181a5b6275d5410a2e292db) от 21 декабря 2026 года показал **0 срабатываний из 66**. Результат относится к архиву целиком.
+[Отчёт VirusTotal для ZIP версии 1.2](https://www.virustotal.com/gui/file/7c8fd365b833433c3d19226d9a5643da801e14c99f7a8097be85a2415b67d0fd) от 21 декабря 2026 года показал **0 срабатываний из 67**. Результат относится к архиву целиком.
 
 Сборка без цифровой подписи. Если антивирус предупреждает об угрозе, не запускайте файл и не отключайте защиту. [Результаты проверки и суммы всех файлов](SECURITY.md).
 
-SHA-256 архива `ExplorerFolderBytes-1.1-Win11-x64.zip`
+SHA-256 архива `ExplorerFolderBytes-1.2-Win11-x64.zip`
 
 ```text
-dbbef0cff03c12ff4ce3ed7c54d1c1181d4c96c81181a5b6275d5410a2e292db
+7c8fd365b833433c3d19226d9a5643da801e14c99f7a8097be85a2415b67d0fd
 ```
 
 ## Сборка из исходников
 
 Параметры командной строки, коды выхода и подготовка среды описаны в [инструкции по установке и сборке](INSTALL.md). Для локальной проверки после сборки запустите `tests\run.cmd`.
 
-ZIP в разделе «Установка» относится к опубликованному выпуску v1.1. При сборке из текущих исходников используйте контрольные суммы из своего архива.
+ZIP в разделе «Установка» относится к опубликованному выпуску v1.2. При сборке из текущих исходников используйте контрольные суммы из своего архива.
 
 [Клиент C++17](src/ExplorerFolderBytes.cpp) выводит значения через `IFolderView2::SetViewProperty`. Отображение зависит от поддержки этого метода Проводником. [Выбор режима](src/Modes.cs) и [управление установкой](src/Setup.cs) написаны на C#.
 

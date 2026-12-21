@@ -6,7 +6,7 @@ import shutil
 
 repo = Path(__file__).resolve().parents[1]
 source = repo / 'src'
-payload = repo / 'ExplorerFolderBytes-1.1-Win11-x64'
+payload = repo / 'ExplorerFolderBytes-1.2-Win11-x64'
 compiler = Path(os.environ['VS']) / 'MSBuild/Current/Bin/Roslyn/csc.exe'
 
 

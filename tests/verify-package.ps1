@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$zip = Get-Item -LiteralPath 'ExplorerFolderBytes-1.1-Win11-x64.zip'
+$zip = Get-Item -LiteralPath 'ExplorerFolderBytes-1.2-Win11-x64.zip'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
