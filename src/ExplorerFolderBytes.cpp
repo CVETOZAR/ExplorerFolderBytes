@@ -859,26 +859,38 @@ void clientWorker()
 }
 // GetVisibleItem can scroll Explorer's virtualized list. Read the scrollbar
 // without realizing any rows. This estimate only affects scheduling.
+ComPtr<IUIAutomation> automation;
+ComPtr<IUIAutomationCondition> rowView;
+
 vector<int> visibleRows(HWND view, int count, bool &atTop)
 {
     vector<int> rows;
     if (count <= 0) return rows;
-    ComPtr<IUIAutomation> automation;
+    if (!automation)
+        CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation));
+    if (automation && !rowView)
+    {
+        VARIANT cls{};
+        cls.vt = VT_BSTR;
+        cls.bstrVal = SysAllocString(L"UIItemsView");
+        if (cls.bstrVal)
+            automation->CreatePropertyCondition(UIA_ClassNamePropertyId, cls, &rowView);
+        VariantClear(&cls);
+    }
     ComPtr<IUIAutomationElement> root, list;
-    ComPtr<IUIAutomationCondition> match;
     ComPtr<IUIAutomationScrollPattern> scroll;
-    VARIANT cls{};
-    cls.vt = VT_BSTR;
-    cls.bstrVal = SysAllocString(L"UIItemsView");
-    if (!cls.bstrVal) return rows;
-    bool ok = SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                          IID_PPV_ARGS(&automation))) &&
-              SUCCEEDED(automation->CreatePropertyCondition(UIA_ClassNamePropertyId, cls, &match));
-    VariantClear(&cls);
-    if (!ok || FAILED(automation->ElementFromHandle(view, &root)) || !root ||
-        FAILED(root->FindFirst(TreeScope_Subtree, match.Get(), &list)) || !list ||
+    if (!rowView || FAILED(automation->ElementFromHandle(view, &root)) || !root ||
+        FAILED(root->FindFirst(TreeScope_Subtree, rowView.Get(), &list)) || !list ||
         FAILED(list->GetCurrentPatternAs(UIA_ScrollPatternId, IID_PPV_ARGS(&scroll))) || !scroll)
+    {
+        HWND listWindow = FindWindowExW(view, nullptr, L"SysListView32", nullptr);
+        SCROLLINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SIF_RANGE | SIF_POS | SIF_PAGE;
+        if (listWindow && GetScrollInfo(listWindow, SB_VERT, &info))
+            atTop = info.nPos <= info.nMin;
         return rows;
+    }
     BOOL scrollable = FALSE;
     if (SUCCEEDED(scroll->get_CurrentVerticallyScrollable(&scrollable)) && !scrollable)
     {
@@ -888,9 +900,10 @@ vector<int> visibleRows(HWND view, int count, bool &atTop)
     double position = 0, extent = 0;
     if (FAILED(scroll->get_CurrentVerticalScrollPercent(&position)) ||
         FAILED(scroll->get_CurrentVerticalViewSize(&extent)) ||
-        !(position >= 0 && position <= 100 && extent > 0 && extent <= 100))
+        !(position >= UIA_ScrollPatternNoScroll && position <= 100 && extent > 0 && extent <= 100))
         return rows;
-    atTop = position == 0;
+    atTop = position <= 0.5;
+    position = max(0.0, position);
     int page = int(count * (extent / 100));
     int first = int((count - page) * (position / 100));
     for (int i = max(0, first - 2); i < count && i - first < min(100, page) + 3; ++i)
@@ -1175,6 +1188,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int)
     if (FAILED(CoInitialize(nullptr)))
         return 1;
     Apartment apartment;
+    struct ReleaseUIAutomation
+    {
+        ~ReleaseUIAutomation() { rowView.Reset(); automation.Reset(); }
+    } releaseUIAutomation;
     const wchar_t *name = local ? L"ExplorerFolderBytes.Standard" : windowName;
     if (!wcscmp(cmd, L"/exit") || !wcscmp(cmd, L"/standard-exit"))
     {
