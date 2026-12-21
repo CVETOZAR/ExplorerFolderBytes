@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include <windows.h>
+#include <UIAutomationClient.h>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 using namespace std;
@@ -801,6 +802,39 @@ void clientWorker()
         Sleep(350);
     }
 }
+// GetVisibleItem can scroll Explorer's virtualized list. Read the scrollbar
+// without realizing any rows. This estimate only affects scheduling.
+vector<int> visibleRows(HWND view, int count)
+{
+    vector<int> rows;
+    if (count <= 0) return rows;
+    ComPtr<IUIAutomation> automation;
+    ComPtr<IUIAutomationElement> root, list;
+    ComPtr<IUIAutomationCondition> match;
+    ComPtr<IUIAutomationScrollPattern> scroll;
+    VARIANT cls{};
+    cls.vt = VT_BSTR;
+    cls.bstrVal = SysAllocString(L"UIItemsView");
+    if (!cls.bstrVal) return rows;
+    bool ok = SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                          IID_PPV_ARGS(&automation))) &&
+              SUCCEEDED(automation->CreatePropertyCondition(UIA_ClassNamePropertyId, cls, &match));
+    VariantClear(&cls);
+    if (!ok || FAILED(automation->ElementFromHandle(view, &root)) || !root ||
+        FAILED(root->FindFirst(TreeScope_Subtree, match.Get(), &list)) || !list ||
+        FAILED(list->GetCurrentPatternAs(UIA_ScrollPatternId, IID_PPV_ARGS(&scroll))) || !scroll)
+        return rows;
+    double position = 0, extent = 0;
+    if (FAILED(scroll->get_CurrentVerticalScrollPercent(&position)) ||
+        FAILED(scroll->get_CurrentVerticalViewSize(&extent)) ||
+        !(position >= 0 && position <= 100 && extent > 0 && extent <= 100))
+        return rows;
+    int page = int(count * (extent / 100));
+    int first = int((count - page) * (position / 100));
+    for (int i = max(0, first - 2); i < count && i - first < min(100, page) + 3; ++i)
+        rows.push_back(i);
+    return rows;
+}
 void update(IFolderView2 *f, HWND h, const wstring &path)
 {
     static int start = 0;
@@ -832,19 +866,8 @@ void update(IFolderView2 *f, HWND h, const wstring &path)
     if (start >= count)
         start = 0;
     bool dirty = false;
-    vector<int> rows;
-    int prev = -1, next = -1;
-    if (count > 0)
-    {
-        for (int n = 0; n < 100; n++)
-        {
-            if (f->GetVisibleItem(prev, FALSE, &next) != S_OK || next <= prev || next >= count)
-                break;
-            rows.push_back(next);
-            prev = next;
-        }
-    }
-    auto visible = rows;
+    auto visible = visibleRows(h, count);
+    auto rows = visible;
     int end = start + min(160, count - start);
     for (; start < end; ++start)
         if (!binary_search(visible.begin(), visible.end(), start))
